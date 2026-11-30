@@ -1,10 +1,12 @@
-"""Scoring objectives (F1, soft F1, Weisfeiler-Lehman, TM-score) and the dataset loss."""
+"""Scoring objectives (F1, soft F1, Weisfeiler-Lehman, TM-score, lDDT) and the dataset loss."""
 import os
 
 import numpy as np
 import pytest
 
-from hpo.pipeline.scoring import USALIGN, aggregate, score_pairs, score_row, score_soft_pairs, score_tm, score_wl
+from hpo.pipeline.scoring import (
+    USALIGN, aggregate, score_lddt, score_pairs, score_row, score_soft_pairs, score_tm, score_wl,
+)
 
 
 # ---- F1 ---------------------------------------------------------------------
@@ -157,6 +159,58 @@ def test_tm_rejects_a_reference_of_another_sequence(tmp_path):
     other = ca_pdb(tmp_path / 'reference.pdb', 'MKTAYIAKQRQISFVKSHFSRQLEERLGLIEVW')
     with pytest.raises(ValueError, match='does not match'):
         score_tm(ca_pdb(tmp_path / 'model.pdb'), other)
+
+
+# ---- lDDT -------------------------------------------------------------------
+
+def line(xs):
+    return [(x, 0.0, 0.0) for x in xs]
+
+
+def test_lddt_of_the_reference_itself_is_one(tmp_path):
+    pytest.importorskip('Bio')
+    reference = ca_pdb(tmp_path / 'reference.pdb')
+    metrics = score_row(dict(reference=str(reference), sequence=SEQUENCE), set(), objective='lddt',
+                        model=ca_pdb(tmp_path / 'model.pdb'))
+    assert (metrics['lddt'], metrics['loss']) == (pytest.approx(1.0), pytest.approx(0.0))
+
+
+def test_lddt_scores_distance_errors_within_the_inclusion_radius(tmp_path):
+    pytest.importorskip('Bio')
+    # Residue 3 moved by 1 A: its 6 ordered pairs pass only the 2 and 4 A thresholds
+    # (0.5), the other 6 pass all (1). Residue 4 is farther than 15 A from every
+    # reference residue, so its large error is not scored.
+    reference = ca_pdb(tmp_path / 'reference.pdb', 'MKTAY', line([0, 4, 8, 12, 40]))
+    model = ca_pdb(tmp_path / 'model.pdb', 'MKTAY', line([0, 4, 8, 13, 100]))
+    assert score_lddt(model, reference, 'MKTAY')['lddt'] == pytest.approx(0.75)
+
+
+def test_lddt_matches_residues_by_number_with_one_shift(tmp_path):
+    pytest.importorskip('Bio')
+    # PDB numbering starting at 3, low-pLDDT residues 10-15 dropped: still a perfect model.
+    kept = [i for i in range(len(SEQUENCE)) if not 10 <= i < 16]
+    reference = ca_pdb(tmp_path / 'reference.pdb', ''.join(SEQUENCE[i] for i in kept),
+                       TRACE[kept], [i + 3 for i in kept])
+    assert score_lddt(ca_pdb(tmp_path / 'model.pdb'), reference, SEQUENCE)['lddt'] == pytest.approx(1.0)
+
+
+def test_lddt_punishes_a_register_shift(tmp_path):
+    pytest.importorskip('Bio')
+    shifted = np.concatenate([TRACE[4:], TRACE[-1] + np.arange(1, 5)[:, None] * 3.8 * np.eye(3)[0]])
+    metrics = score_lddt(ca_pdb(tmp_path / 'model.pdb', coordinates=shifted),
+                         ca_pdb(tmp_path / 'reference.pdb'), SEQUENCE)
+    assert metrics['lddt'] < 0.5
+
+
+def test_lddt_rejects_a_reference_of_another_sequence_and_an_incomplete_model(tmp_path):
+    pytest.importorskip('Bio')
+    model = ca_pdb(tmp_path / 'model.pdb')
+    other = ca_pdb(tmp_path / 'other.pdb', 'MKTAYIAKQRQISFVKSHFSRQLEERLGLIEVW')
+    with pytest.raises(ValueError, match='does not match'):
+        score_lddt(model, other, SEQUENCE)
+    incomplete = ca_pdb(tmp_path / 'incomplete.pdb', SEQUENCE[:-1])
+    with pytest.raises(ValueError, match='lacks residues'):
+        score_lddt(incomplete, model, SEQUENCE)
 
 
 # ---- Dataset loss -----------------------------------------------------------

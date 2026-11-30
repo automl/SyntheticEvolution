@@ -163,8 +163,8 @@ def load_config(path, *, mode, submitting_controller=False):
     storage_settings(config)
 
     scoring_objective = config.get('scoring_objective', 'f1')
-    if scoring_objective not in {'f1', 'f1_soft', 'wl', 'tm'}:
-        raise ValueError("scoring_objective must be 'f1', 'f1_soft', 'wl' or 'tm'")
+    if scoring_objective not in {'f1', 'f1_soft', 'wl', 'tm', 'lddt'}:
+        raise ValueError("scoring_objective must be 'f1', 'f1_soft', 'wl', 'tm' or 'lddt'")
 
     if 'wl_iterations' in config:
         require_positive(config, 'wl_iterations', integer=True)
@@ -483,7 +483,7 @@ def create_dataset(path) -> Dataset:
         type, sequence : aliases of the only chain (single chains only for now)
         pairs : sorted scoring targets; derived from positive interactions if absent
         interactions, mutation_rates : optional validated generator inputs
-        reference : optional structure file for the 'tm' objective, relative
+        reference : optional structure file for the 'tm' and 'lddt' objectives, relative
             to the repo root like the config paths
     ### Raises
     ValueError for empty dataset, duplicate ids/chains, invalid sequences, or
@@ -558,12 +558,13 @@ def create_dataset(path) -> Dataset:
 
 def validate_config_for_dataset(config, rows: Dataset) -> None:
     """Require generator and extractor settings for every chain type in the data,
-    and a reference structure for every entry if the objective is 'tm'."""
-    if config.get('scoring_objective') == 'tm':
+    and a reference structure for every entry if the objective is 'tm' or 'lddt'."""
+    objective = config.get('scoring_objective')
+    if objective in ('tm', 'lddt'):
         missing = [row['id'] for row in rows if 'reference' not in row]
         if missing:
-            raise ValueError('scoring_objective tm needs a reference for every entry; missing for '
-                             + ', '.join(missing))
+            raise ValueError(f'scoring_objective {objective} needs a reference for every entry; '
+                             'missing for ' + ', '.join(missing))
     for chain_type in sorted({row['type'] for row in rows}):
         generator = config['generators'].get(chain_type)
         if generator is None:

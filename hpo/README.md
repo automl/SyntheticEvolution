@@ -75,8 +75,9 @@ setting is commented there.
   (`all`, the default, or `trajectory`) and `keep_top_k` (default 5).
 - **`scoring_objective`:** `f1` (default), `f1_soft` (F1 with partial credit
   for pairs slipped by 1–3 nucleotides: 0.75 / 0.5 / 0.25), `wl`
-  (Weisfeiler-Lehman graph kernel, `wl_iterations`) or `tm` (1 − TM-score of
-  the AF3 model against the entry's `reference` structure; see Scoring).
+  (Weisfeiler-Lehman graph kernel, `wl_iterations`), `tm` (1 − TM-score of
+  the AF3 model against the entry's `reference` structure; see Scoring) or
+  `lddt` (1 − lDDT-Cα against the `reference`; see Scoring).
 - **`af3_timeout_seconds`:** per RNA. One AF3 worker per controller loads and
   compiles the model once and predicts the RNAs of every trial.
 - **`af3_buckets`:** optional token sizes AF3 pads to (default: AF3's, from
@@ -122,7 +123,7 @@ Columns: `id` (unique), `sequence` (A, C, G, U) and at least one of
   scoring targets.
 
 Optional `mutation_rates`: one rate per position. Optional `reference` (required
-by `scoring_objective: tm`): the reference structure (mmCIF or PDB) of the entry,
+by `scoring_objective: tm` and `lddt`): the reference structure (mmCIF or PDB) of the entry,
 relative to the repository root like the config paths; the fingerprint covers
 its content. Examples:
 [examples/example_input.csv](examples/example_input.csv),
@@ -152,6 +153,16 @@ a job:
 ```bash
 mkdir -p USalign && g++ -O3 -ffast-math -o USalign/USalign evaluation/USalign/USalign.cpp
 ```
+
+lDDT-Cα (`lddt`): compares the Cα distance matrices of the AF3 model and the
+`reference`, without superposition (Mariani et al. 2013, as AlphaFold's
+`lddt.py`). Every pair of reference Cα atoms closer than 15 Å counts; the score
+is the fraction of the thresholds 0.5 / 1 / 2 / 4 Å that `|d_model − d_reference|`
+stays under, over all pairs. The first chain of the reference is used, matched
+to the sequence by residue number with one shift (PDB numbering may start
+anywhere). Missing residues and residues without Cα (e.g. unresolved, or
+dropped for low pLDDT) are not scored. If the numbers do not fit the sequence
+with exactly one shift, residue types included, the trial fails.
 
 ## Storage
 

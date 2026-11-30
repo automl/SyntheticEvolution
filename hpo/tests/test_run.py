@@ -62,8 +62,9 @@ def test_fingerprint_covers_the_reference_structures_content(tmp_path):
     assert fingerprint(CONFIG, rows) != identity
 
 
-def test_tm_objective_needs_a_reference_for_every_entry():
-    config = dict(CONFIG, scoring_objective='tm')
+@pytest.mark.parametrize('objective', ['tm', 'lddt'])
+def test_structure_objectives_need_a_reference_for_every_entry(objective):
+    config = dict(CONFIG, scoring_objective=objective)
     validate_config_for_dataset(config, [dict(ROWS[0], reference='reference.cif')])
     with pytest.raises(ValueError, match='missing for rna'):
         validate_config_for_dataset(config, ROWS)

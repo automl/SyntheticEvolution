@@ -16,22 +16,28 @@ environments where the optional WL dependency is not installed.
 
 The ``tm`` objective compares the predicted 3D model with the row's
 ``reference`` structure using USalign, as evaluation/extractEvalMetrics.py does.
+The ``lddt`` objective compares their C-alpha distance matrices (lDDT-Ca).
 """
 
 import math
 import subprocess
+from pathlib import Path
 from typing import Iterable
 
+from hpo.pipeline.extraction import THREE_TO_ONE
 from hpo.pipeline.run import ROOT, repo_path
 
 
-SCORING_OBJECTIVES = ("f1", "f1_soft", "wl", "tm")
+SCORING_OBJECTIVES = ("f1", "f1_soft", "wl", "tm", "lddt")
 # Linux build of evaluation/USalign/USalign.cpp (the binary committed there is
 # for macOS); /USalign/ is gitignored. See hpo/README.md, "Scoring".
 USALIGN = ROOT / "USalign" / "USalign"
 DEFAULT_WL_ITERATIONS = 5
 # Soft F1: a pair off by d = |i - i'| + |j - j'| nucleotides earns 1 - d / 4.
 SOFT_F1_CUTOFF = 4
+# lDDT: reference pairs closer than 15 A, distance errors under 0.5 / 1 / 2 / 4 A.
+LDDT_INCLUSION_RADIUS = 15.0
+LDDT_THRESHOLDS = (0.5, 1.0, 2.0, 4.0)
 
 
 def score_pairs(target, predicted):
@@ -179,6 +185,60 @@ def score_tm(model, reference, usalign=USALIGN):
     return dict(tm=tm, rmsd=rmsd, loss=1.0 - tm)
 
 
+def ca_positions(structure, sequence):
+    """Sequence positions and C-alpha coordinates of a structure's residues.
+
+    Reads the first chain of the first model (PDB for ``.pdb``, else mmCIF).
+    Residue numbers may start anywhere (PDB numbering); missing residues and
+    residues without a C-alpha are left out. The numbers must match the
+    sequence, residue types included, with exactly one shift; otherwise the
+    structure does not belong to the sequence.
+    """
+    import numpy as np
+    from Bio.PDB import MMCIFParser, PDBParser
+
+    parser = PDBParser if Path(structure).suffix.lower() == ".pdb" else MMCIFParser
+    chain = next(iter(parser(QUIET=True).get_structure("s", str(structure))[0]))
+    residues = [r for r in chain if r.id[0] == " " and "CA" in r]
+    numbers = [r.id[1] for r in residues]
+    codes = [THREE_TO_ONE.get(r.get_resname().upper()) for r in residues]
+    shifts = [
+        shift for shift in range(numbers[0] - len(sequence) + 1, numbers[0] + 1)
+        if all(0 <= n - shift < len(sequence) and sequence[n - shift] == c
+               for n, c in zip(numbers, codes))
+    ] if residues else []
+    if len(shifts) != 1:
+        raise ValueError(f"{structure} does not match the predicted sequence by residue number")
+    return [n - shifts[0] for n in numbers], np.array([r["CA"].coord for r in residues], float)
+
+
+def score_lddt(model, reference, sequence):
+    """lDDT-Ca of a predicted model against a reference structure.
+
+    Superposition-free (Mariani et al. 2013, as AlphaFold's lddt.py): every
+    pair of reference C-alpha atoms closer than 15 A is checked against the
+    thresholds 0.5 / 1 / 2 / 4 A on ``|d_model - d_reference|``; lDDT is the
+    fraction passed over all pairs and thresholds. Only residues present in the
+    reference are scored (see ``ca_positions``); the model must be complete.
+    """
+    import numpy as np
+
+    model_positions, model_ca = ca_positions(model, sequence)
+    if model_positions != list(range(len(sequence))):
+        raise ValueError(f"Model {model} lacks residues or their C-alpha atoms")
+    positions, reference_ca = ca_positions(reference, sequence)
+    model_ca = model_ca[positions]
+
+    def distances(ca):
+        return np.linalg.norm(ca[:, None] - ca[None], axis=-1)
+
+    d_reference = distances(reference_ca)
+    scored = (d_reference < LDDT_INCLUSION_RADIUS) & ~np.eye(len(positions), dtype=bool)
+    error = np.abs(distances(model_ca) - d_reference)[scored]
+    lddt = float(np.mean([error < threshold for threshold in LDDT_THRESHOLDS]))
+    return dict(lddt=lddt, loss=1.0 - lddt)
+
+
 def aggregate(scores):
     """Return the arithmetic mean of finite per-RNA losses.
 
@@ -197,11 +257,15 @@ def score_row(row, predicted, *, objective="f1", wl_iterations=DEFAULT_WL_ITERAT
 
     ``objective='f1'`` preserves the existing behavior, ``objective='f1_soft'``
     gives partial credit to slipped pairs, ``objective='wl'`` uses the
-    reference GraKeL Weisfeiler-Lehman graph kernel and ``objective='tm'``
-    compares the predicted ``model`` file with the row's reference structure.
+    reference GraKeL Weisfeiler-Lehman graph kernel, and ``objective='tm'`` and
+    ``objective='lddt'`` compare the predicted ``model`` file with the row's
+    reference structure.
     """
     if objective == "tm":
         return score_tm(model, repo_path(row["reference"]))
+
+    if objective == "lddt":
+        return score_lddt(model, repo_path(row["reference"]), row["sequence"])
 
     if objective == "f1":
         return score_pairs(map(tuple, row["pairs"]), predicted)

@@ -153,5 +153,6 @@ extraction:
 
 # ---- scoring config -----------------------------------------------
 scoring_objective: f1     # Optional; Options: f1 (f1 score, default), f1_soft (f1 with partial credit for slipped pairs), wl (weisfeiler-lehman graph kernel),
-                          # tm (1 - TM-score of the AF3 model against the dataset's `reference` structure, USalign)
+                          # tm (1 - TM-score of the AF3 model against the dataset's `reference` structure, USalign),
+                          # lddt (1 - lDDT-CA of the AF3 model against the `reference`, C-alpha distance matrices)
 wl_iterations: 5          # Optional
