@@ -295,7 +295,13 @@ def test_scoring_objective_must_be_known(load, standalone):
         load(dict(standalone, scoring_objective='rmsd'))
 
 
-def test_msa_database_supports_only_protein_chains(standalone):
+def test_msa_search_supports_only_protein_chains(standalone):
     rows = [dict(id='r', type='rna', sequence='GGGAAACCC', pairs=[[0, 8]])]
     with pytest.raises(ValueError, match='only protein'):
-        run.validate_config_for_dataset(dict(standalone, af3_msa_database='db.fasta'), rows)
+        run.validate_config_for_dataset(dict(standalone, af3_msa_search=True), rows)
+
+
+def test_msa_search_must_be_a_boolean(load, standalone):
+    assert load(dict(standalone, af3_msa_search=True))['af3_msa_search'] is True
+    with pytest.raises(ValueError, match='af3_msa_search'):
+        load(dict(standalone, af3_msa_search='yes'))

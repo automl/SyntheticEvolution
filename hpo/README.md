@@ -84,6 +84,12 @@ setting is commented there.
   256). Small buckets speed up short RNAs but change the predictions like a
   different seed, so they are part of the fingerprint; every bucket the
   dataset uses is compiled once per controller (~25 s).
+- **`af3_msa_search: true`** (protein only, standalone runs): no generator.
+  AF3's data pipeline searches the AF3 module's databases
+  (`$ALPHAFOLD_DATABASES`: UniRef90, MGnify, small BFD, UniProt) for the real
+  MSA, templates off. jackhmmer uses `controller.cpus` / 4 per database and
+  writes its temporary files to `storage.scratch` (RAM), so give the job more
+  CPUs and memory (e1.4: 32 CPUs, 64G).
 
 ## Check runs
 

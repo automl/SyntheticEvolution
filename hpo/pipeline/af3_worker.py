@@ -4,7 +4,8 @@ Runs with the AF3 module's Python (started by ``trial.run_af3``), so it
 imports nothing from ``hpo``. Each line on stdin is one request, a JSON object
 with ``input_dir``, ``output_dir`` and ``log``. The worker predicts every input
 of ``input_dir`` like ``run_alphafold.py --input_dir --norun_data_pipeline``,
-or, with ``--msa_database``, with AF3's data pipeline searching that FASTA.
+or, with ``--msa_search``, with AF3's data pipeline searching the AF3
+module's protein databases (``$ALPHAFOLD_DATABASES``).
 It writes AF3's own output (including ``Done processing fold input <name>.``) to
 ``log`` and answers ``done`` on its original stdout. It exits at the end of
 stdin and on any error, so a failed prediction never leaves a broken model
@@ -17,12 +18,14 @@ import json
 import os
 import pathlib
 import shutil
+import string
 import sys
 
 parser = argparse.ArgumentParser()
 parser.add_argument('--model_dir', required=True)
 parser.add_argument('--buckets', help='comma-separated; default: those of run_alphafold.py')
-parser.add_argument('--msa_database', help='protein FASTA; AF3 searches it with jackhmmer instead of using the input MSA')
+parser.add_argument('--msa_search', action='store_true',
+                    help="AF3 searches the module's databases instead of using the input MSA")
 args = parser.parse_args()
 
 # Answers keep the original stdout; everything else AF3 prints goes to stderr
@@ -32,6 +35,7 @@ os.dup2(2, 1)
 
 sys.path.insert(0, os.environ['ALPHAFOLD_BIN_DIR'])
 import jax  # noqa: E402
+from absl import flags  # noqa: E402
 import run_alphafold  # noqa: E402
 from alphafold3.common import folding_input  # noqa: E402
 from alphafold3.constants import chemical_components  # noqa: E402
@@ -62,18 +66,19 @@ def featurise_input(*, fold_input, **kwargs):
 
 # With a data pipeline, AF3 searches the MSA before featurising, so the raw
 # input cannot be featurised ahead.
-if not args.msa_database:
+if not args.msa_search:
     featurisation.featurise_input = featurise_input
 prefetcher = concurrent.futures.ThreadPoolExecutor(1)
 
 data_pipeline_config = None
-if args.msa_database:
-    # Only UniRef90 is searched (with the given FASTA). The other protein
-    # databases get one unrelated sequence that never passes the E-value, so
-    # their MSAs hold only the query. RNA and template databases stay unused:
-    # the inputs are protein chains with `templates: []`.
-    placeholder = pathlib.Path(args.msa_database).with_name('placeholder.fasta')
-    placeholder.write_text('>placeholder\nACDEFGHIKLMNPQRSTVWY\n')
+if args.msa_search:
+    # The four protein databases at run_alphafold.py's default paths in the
+    # module's database directory, as `run_alphafold.py
+    # --db_dir=$ALPHAFOLD_DATABASES` searches them. RNA and template databases
+    # stay unused: the inputs are protein chains with `templates: []`.
+    def database(flag):
+        return string.Template(flags.FLAGS[flag].default).substitute(
+            DB_DIR=os.environ['ALPHAFOLD_DATABASES'])
     jackhmmer = shutil.which('jackhmmer')
     if jackhmmer is None:
         raise RuntimeError('jackhmmer not on PATH; the AF3 module should provide it')
@@ -81,10 +86,10 @@ if args.msa_database:
         jackhmmer_binary_path=jackhmmer,
         nhmmer_binary_path='', hmmalign_binary_path='',
         hmmsearch_binary_path='', hmmbuild_binary_path='',
-        uniref90_database_path=args.msa_database,
-        small_bfd_database_path=str(placeholder),
-        mgnify_database_path=str(placeholder),
-        uniprot_cluster_annot_database_path=str(placeholder),
+        uniref90_database_path=database('uniref90_database_path'),
+        small_bfd_database_path=database('small_bfd_database_path'),
+        mgnify_database_path=database('mgnify_database_path'),
+        uniprot_cluster_annot_database_path=database('uniprot_cluster_annot_database_path'),
         ntrna_database_path='', rfam_database_path='', rna_central_database_path='',
         seqres_database_path='', pdb_database_path='',
         # The four protein searches run in parallel.

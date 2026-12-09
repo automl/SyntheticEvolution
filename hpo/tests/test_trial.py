@@ -540,6 +540,14 @@ def test_af3_requires_the_module_environment(tmp_path, monkeypatch, af3_environm
         trial.run_af3({}, tmp_path / 'af3', tmp_path / 'af3.log', af3_environment)
 
 
+def test_msa_search_needs_the_module_databases_and_tells_the_worker(tmp_path, monkeypatch, af3_environment):
+    config = dict(af3_environment, af3_msa_search=True)
+    with pytest.raises(RuntimeError, match='ALPHAFOLD_DATABASES not set'):
+        trial.run_af3({}, tmp_path / 'af3', tmp_path / 'af3.log', config)
+    monkeypatch.setenv('ALPHAFOLD_DATABASES', '/af3/databases')
+    assert "'--msa_search'" in predict(tmp_path, 'trial_1', ['rna_00000'], config)
+
+
 # ---- Mixed chain types ------------------------------------------------------
 
 def test_mixed_dataset_uses_each_chain_types_generator_parameters_and_extractor(trial_case, monkeypatch):
@@ -604,9 +612,9 @@ def test_parameters_are_stored_only_for_chain_types_in_the_dataset(trial_case):
     assert list(result['parameters']) == ['rna']
 
 
-def test_msa_database_input_has_no_msa_and_no_templates(tmp_path):
-    """AF3 then searches the database itself and cannot copy a template."""
-    config = dict(af3_msa_database='db.fasta', af3_seed=7)
+def test_msa_search_input_has_no_msa_and_no_templates(tmp_path):
+    """AF3 then searches the databases itself and cannot copy a template."""
+    config = dict(af3_msa_search=True, af3_seed=7)
     row = dict(id='p', type='protein', sequence='MKTAYIAK')
     data = json.loads(trial._generate(config, row, 3, {}, tmp_path).read_text())
     assert data['name'] == 'rna_00003' and data['modelSeeds'] == [7]
