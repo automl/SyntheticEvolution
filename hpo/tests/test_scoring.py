@@ -168,6 +168,33 @@ def ca_pdb(path, sequence=SEQUENCE, coordinates=TRACE, numbers=None):
     return path
 
 
+def ca_cif(path, **kwargs):
+    """The chain of ``ca_pdb`` as mmCIF, the format of AF3's models."""
+    from Bio.PDB import MMCIFIO, PDBParser
+    writer = MMCIFIO()
+    writer.set_structure(PDBParser(QUIET=True).get_structure('m', str(ca_pdb(path.with_suffix('.pdb'), **kwargs))))
+    writer.save(str(path))
+    return path
+
+
+# Experimental references as in bachelorthesis-docs datasets/casp_20: PDB files
+# numbered 1.. along the sequence, without the unresolved residues (here the
+# first two and 10-15). The models are complete AF3 mmCIF files.
+RESOLVED = [i for i in range(len(SEQUENCE)) if not (i < 2 or 10 <= i < 16)]
+NOISY = TRACE + np.random.default_rng(1).normal(scale=2.0, size=TRACE.shape)
+
+
+def resolved_reference(path):
+    return ca_pdb(path, ''.join(SEQUENCE[i] for i in RESOLVED), TRACE[RESOLVED], [i + 1 for i in RESOLVED])
+
+
+@needs_usalign
+def test_tm_of_an_mmcif_model_against_a_pdb_reference_with_unresolved_residues(tmp_path):
+    reference = resolved_reference(tmp_path / 'reference.pdb')
+    assert score_tm(ca_cif(tmp_path / 'model.cif'), reference)['tm'] == pytest.approx(1.0)
+    assert score_tm(ca_cif(tmp_path / 'noisy.cif', coordinates=NOISY), reference)['tm'] < 0.9
+
+
 @needs_usalign
 def test_tm_of_the_reference_itself_is_one(tmp_path):
     reference = ca_pdb(tmp_path / 'reference.pdb')
@@ -232,6 +259,13 @@ def test_lddt_matches_residues_by_number_with_one_shift(tmp_path):
     reference = ca_pdb(tmp_path / 'reference.pdb', ''.join(SEQUENCE[i] for i in kept),
                        TRACE[kept], [i + 3 for i in kept])
     assert score_lddt(ca_pdb(tmp_path / 'model.pdb'), reference, SEQUENCE)['lddt'] == pytest.approx(1.0)
+
+
+def test_lddt_of_an_mmcif_model_against_a_pdb_reference_with_unresolved_residues(tmp_path):
+    pytest.importorskip('Bio')
+    reference = resolved_reference(tmp_path / 'reference.pdb')
+    assert score_lddt(ca_cif(tmp_path / 'model.cif'), reference, SEQUENCE)['lddt'] == pytest.approx(1.0)
+    assert score_lddt(ca_cif(tmp_path / 'noisy.cif', coordinates=NOISY), reference, SEQUENCE)['lddt'] < 0.9
 
 
 def test_lddt_punishes_a_register_shift(tmp_path):

@@ -4,7 +4,7 @@ Usage: python -m hpo.collect_models <archive dir> <output dir> [--seed S]
 
 <archive dir> is either
 - a trial directory of a run (``<run>/trials/<name>/`` or
-  ``<run>/standalone_trial/artifacts/``) with ``rna_<index>.tar.gz``; the IDs come
+  ``<run>/standalone_trial/``) with ``rna_<index>.tar.gz``; the IDs come
   from ``<run>/run_metadata.json``, or
 - a directory of ``<ID>.tar.gz``, each a packed AF3 output folder (e.g. written by
   a plain ``run_alphafold.py`` run).
@@ -55,10 +55,9 @@ def main():
         raise SystemExit(f'No archives in {args.archives}')
     names = [path.name[:-len(SUFFIX)] for path in archives]
     if all(re.fullmatch(r'rna_\d+', name) for name in names):
-        run = args.archives.parent.parent
-        metadata = run / 'run_metadata.json'
+        metadata = args.archives.parent / 'run_metadata.json'  # standalone_trial/
         if not metadata.is_file():
-            metadata = run.parent / 'run_metadata.json'  # standalone_trial/artifacts/
+            metadata = args.archives.parent.parent / 'run_metadata.json'  # trials/<name>/
         ids = [row['id'] for row in json.loads(metadata.read_text())['dataset']]
         if len(archives) != len(ids):
             raise SystemExit(f'{len(archives)} archives for {len(ids)} RNAs in {args.archives}')
