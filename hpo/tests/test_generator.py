@@ -12,8 +12,8 @@ import numpy as np
 import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / 'SHS-Generator-RNA'))
-from generator_config import MutationParameters, split_parameters  # noqa: E402
-from pair_map import build_pair_map  # noqa: E402
+from generator_config import MutationParameters, apply_profile, split_parameters  # noqa: E402
+from pair_map import build_pair_map, feature_rates, rate_features, reshape_rates  # noqa: E402
 import shs_generator  # noqa: E402
 from shs_generator import MsaGenerator, load_request, parse_args  # noqa: E402
 
@@ -191,3 +191,137 @@ def test_generate_uses_the_configured_pair_probabilities(approach):
     # pair_wc_prob=0: the WC partner U of A gets no weight, mismatches tie, first wins.
     assert generator.generate('AG', pairs) == ['AG', 'AA']
     rng.choices.assert_called_once()
+
+
+# Profile settings: the per-column rates are what AF3 reads an MSA through, so both ways of
+# shaping them are checked here. See bachelor_thesis/experiments/profile_hpo/search_space.md.
+
+HAIRPIN_SEQ = 'GGGAAACCC'
+HAIRPIN_STRUCT = '(((...)))'
+
+
+def rates(pair_map):
+    return np.array([pair_map.mutation_rate(i) for i in range(pair_map.size)])
+
+
+def test_rate_features_mark_pairing_span_and_hairpins():
+    features = rate_features(HAIRPIN_SEQ, build_pair_map(HAIRPIN_SEQ, HAIRPIN_STRUCT))
+    assert list(features['paired']) == [1, 1, 1, 0, 0, 0, 1, 1, 1]
+    assert list(features['hairpin']) == [0, 0, 0, 1, 1, 1, 0, 0, 0]
+    assert list(features['internal']) == [0] * 9
+    assert list(features['noncan']) == [0] * 9
+    assert features['span'] == pytest.approx(np.array([8, 6, 4, 0, 0, 0, 4, 6, 8]) / 8)
+
+
+def test_a_position_that_pairs_only_non_canonically_is_not_paired():
+    seq = 'GGCAAAGCC'  # the innermost pair of the helix is C-G... but 2-6 is C-G, 1-7 G-C
+    pair_map = build_pair_map(seq, [[0, 8], [1, 7], [2, 6], [3, 5]])  # 3-5 is A-A
+    features = rate_features(seq, pair_map)
+    assert list(features['paired']) == [1, 1, 1, 0, 0, 0, 1, 1, 1]
+    assert list(features['noncan']) == [0, 0, 0, 1, 0, 1, 0, 0, 0]
+    assert list(features['hairpin']) == [0, 0, 0, 1, 1, 1, 0, 0, 0]
+
+
+def test_a_bulge_is_internal_and_an_unpaired_end_is_the_baseline():
+    seq = 'GGAGGAAACCCCAA'
+    #      ((.((...))))..  position 2 is bulged out of the helix, 12-13 are a 3' tail
+    pair_map = build_pair_map(seq, [[0, 11], [1, 10], [3, 9], [4, 8]])
+    features = rate_features(seq, pair_map)
+    assert list(features['hairpin']) == [0, 0, 0, 0, 0, 1, 1, 1, 0, 0, 0, 0, 0, 0]
+    assert list(features['internal']) == [0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+    assert list(features['paired']) == [1, 1, 0, 1, 1, 0, 0, 0, 1, 1, 1, 1, 0, 0]
+
+
+def test_a_junction_strand_counts_as_internal_too():
+    seq = 'GGAACCAGGAACCAA'
+    #      ((..))((..))... the strand between two helices has flanks that do not pair
+    pair_map = build_pair_map(seq, [[0, 5], [1, 4], [7, 12], [8, 11]])
+    features = rate_features(seq, pair_map)
+    assert list(features['internal']) == [0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0]
+    assert list(features['hairpin']) == [0, 0, 1, 1, 0, 0, 0, 0, 0, 1, 1, 0, 0, 0, 0]
+
+
+def test_rate_features_need_a_sequence_of_the_pair_maps_length():
+    with pytest.raises(ValueError, match='does not match'):
+        rate_features('ACGU', build_pair_map(HAIRPIN_SEQ, HAIRPIN_STRUCT))
+
+
+def test_feature_rates_without_weights_are_flat_at_the_target_mean():
+    built = feature_rates(build_pair_map(HAIRPIN_SEQ, HAIRPIN_STRUCT), HAIRPIN_SEQ, {}, 0.12)
+    assert rates(built) == pytest.approx([0.12] * 9)
+
+
+def test_feature_rates_order_the_positions_by_the_weighted_features():
+    pair_map = build_pair_map(HAIRPIN_SEQ, HAIRPIN_STRUCT)
+    built = rates(feature_rates(pair_map, HAIRPIN_SEQ, {'paired': -1.5, 'span': -2.0}, 0.16))
+    assert built.mean() == pytest.approx(0.16)
+    assert max(built[:3].max(), built[6:].max()) < built[3:6].min()  # paired more conserved
+    assert built[0] < built[1] < built[2]  # the longest-range pair is the most conserved
+
+
+def test_an_unknown_rate_feature_is_rejected():
+    with pytest.raises(ValueError, match='Unknown rate features'):
+        feature_rates(build_pair_map(HAIRPIN_SEQ, HAIRPIN_STRUCT), HAIRPIN_SEQ, {'multiplet': 1.0})
+
+
+def test_a_common_factor_on_the_weights_is_a_gamma_on_the_profile():
+    """Why rate_gamma is not searched next to the weights: it is the same dimension."""
+    pair_map = build_pair_map(HAIRPIN_SEQ, HAIRPIN_STRUCT)
+    weights = {'paired': -0.8, 'span': -1.2, 'hairpin': 0.5}
+    once = feature_rates(pair_map, HAIRPIN_SEQ, weights, 0.1)
+    twice = feature_rates(pair_map, HAIRPIN_SEQ, {k: 2.5 * v for k, v in weights.items()}, 0.1)
+    assert rates(twice) == pytest.approx(rates(reshape_rates(once, 0.1, rate_gamma=2.5)))
+
+
+def test_the_paired_weight_is_the_log_of_a_paired_rate_scale():
+    """Why rate_paired_scale is not searched next to the weights: it is the same dimension."""
+    pair_map = build_pair_map(HAIRPIN_SEQ, HAIRPIN_STRUCT, 0.2, 0.2)
+    built = feature_rates(pair_map, HAIRPIN_SEQ, {'paired': float(np.log(0.4))}, 0.1)
+    assert rates(built) == pytest.approx(rates(reshape_rates(pair_map, 0.1, rate_paired_scale=0.4)))
+
+
+def test_extreme_weights_stay_inside_the_probability_range():
+    pair_map = build_pair_map(HAIRPIN_SEQ, HAIRPIN_STRUCT)
+    built = rates(feature_rates(pair_map, HAIRPIN_SEQ, {'paired': -20.0}, 0.9))
+    assert built.min() >= 0 and built.max() <= 1
+    assert built[3:6] == pytest.approx([1.0] * 3)  # the unpaired columns take what they can
+
+
+def test_reshape_rates_scales_sharpens_and_class_scales_the_given_rates():
+    pair_map = build_pair_map(HAIRPIN_SEQ, HAIRPIN_STRUCT, 0.1, 0.3)
+    scaled = rates(reshape_rates(pair_map, rate_mean=0.2))
+    assert scaled.mean() == pytest.approx(0.2)
+    assert scaled[0] / scaled[3] == pytest.approx(0.1 / 0.3)  # the shape is unchanged
+    sharp = rates(reshape_rates(pair_map, rate_mean=0.2, rate_gamma=2.0))
+    assert sharp[0] / sharp[3] == pytest.approx((0.1 / 0.3) ** 2)
+
+
+def test_neutral_profile_settings_leave_the_rates_untouched():
+    pair_map = build_pair_map(HAIRPIN_SEQ, HAIRPIN_STRUCT, 0.1, 0.3)
+    assert reshape_rates(pair_map) is pair_map
+    assert rates(apply_profile(pair_map, HAIRPIN_SEQ, MutationParameters())) == pytest.approx(
+        rates(pair_map))
+
+
+@pytest.mark.parametrize('overrides, message', [
+    (dict(rate_model='predicted'), 'rate_model must be one of'),
+    (dict(rate_w_paired=25.0), r'rate_w_paired must be a number in \[-20, 20\]'),
+    (dict(rate_w_noncan='low'), r'rate_w_noncan must be a number in \[-20, 20\]'),
+    (dict(rate_w_span=float('nan')), r'rate_w_span must be a number in \[-20, 20\]'),
+])
+def test_invalid_rate_model_settings_are_rejected(overrides, message):
+    with pytest.raises(ValueError, match=message):
+        MutationParameters(**overrides)
+
+
+def test_a_request_can_build_the_profile_from_the_structure(tmp_path):
+    """The searched model ignores a supplied profile: no natural alignment reaches it."""
+    row = dict(id='example', sequence=HAIRPIN_SEQ, pairs=[[0, 8], [1, 7], [2, 6]],
+               mutation_rates=[0.9, 0.1] * 4 + [0.5])
+    parameters = dict(rate_model='features', rate_mean=0.2, rate_w_paired=-1.0)
+    _, sequence, pair_map, _ = request(tmp_path, row, parameters)
+    built = rates(pair_map)
+    assert sequence == HAIRPIN_SEQ
+    assert built.mean() == pytest.approx(0.2)
+    assert len(set(np.round(built[:3], 9))) == 1  # the supplied rates no longer show
+    assert built[0] < built[3]

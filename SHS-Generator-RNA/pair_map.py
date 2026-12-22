@@ -158,6 +158,10 @@ class PairMap:
         partners.remove(i)
         return partners
 
+    @property
+    def size(self) -> int:
+        return self._pairs_mat.shape[0]
+
     def direct_partners(self, i: int) -> List[int]:
         return self._direct_partners_cache.get(i, [])
 
@@ -259,7 +263,7 @@ def reshape_rates(pair_map: PairMap, rate_mean=None, rate_gamma=1.0, rate_paired
     """
     if rate_mean is None and rate_gamma == 1.0 and rate_paired_scale == 1.0:
         return pair_map
-    size = pair_map._pairs_mat.shape[0]
+    size = pair_map.size
     rates = np.array([pair_map.mutation_rate(i) for i in range(size)], float)
     mean = float(rates.mean())
     shape = np.ones(size) if mean <= 0 else rates / mean
@@ -269,6 +273,16 @@ def reshape_rates(pair_map: PairMap, rate_mean=None, rate_gamma=1.0, rate_paired
         paired = np.array([pair_map.is_paired(i) for i in range(size)])
         shape = np.where(paired, shape * rate_paired_scale, shape)
     target = mean if rate_mean is None else float(rate_mean)
+    return _scaled(pair_map, shape, target)
+
+
+def _scaled(pair_map: PairMap, shape: np.ndarray, target: float) -> PairMap:
+    """A copy whose rates are the nonnegative shape vector scaled to mean `target`.
+
+    Clipping into [0, 1] would otherwise lower the realised mean, so the scale is
+    reapplied until the mean is the target or the clipping leaves no room.
+    """
+    size = pair_map.size
     if target <= 0 or float(shape.mean()) <= 0:
         return pair_map.with_rates(np.full(size, max(target, 0.0)))
     new = np.clip(shape * (target / float(shape.mean())), 0.0, 1.0)
@@ -278,6 +292,110 @@ def reshape_rates(pair_map: PairMap, rate_mean=None, rate_gamma=1.0, rate_paired
             break
         new = np.clip(new * (target / current), 0.0, 1.0)
     return pair_map.with_rates(new)
+
+
+# The searched rate model. The per-position rate is built from the structure alone, so no
+# natural alignment is needed to shape the profile: the weights are HPO dimensions, fitted
+# against the run's own objective rather than against a natural per-column load.
+RATE_FEATURES = ('paired', 'noncan', 'span', 'hairpin', 'internal')
+CANONICAL = {'AU', 'UA', 'GC', 'CG', 'GU', 'UG'}
+
+
+def canonical_partners(sequence: str, pair_map: PairMap) -> Dict[int, List[int]]:
+    """Direct partners whose two bases form a Watson-Crick or wobble pair."""
+    sequence = sequence.upper()
+    return {i: [j for j in pair_map.direct_partners(i) if sequence[i] + sequence[j] in CANONICAL]
+            for i in range(pair_map.size)}
+
+
+def loop_classes(size: int, partners: Dict[int, List[int]]) -> np.ndarray:
+    """Per position: 'stem' when it pairs, else the loop type the nesting of the pairs gives.
+
+    hairpin  the unpaired stretch is closed by one pair, i.e. its two flanks pair with
+             each other
+    internal its two flanks pair, but not with each other: a bulge, an internal loop or a
+             junction strand
+    ext      an unpaired end, flanked by a pair on at most one side
+
+    Ported from bachelor_thesis/references/msa_statistics_af3/empirical/profile_lever, whose
+    measurements chose the features; the classes come from the pair list alone. Its junction
+    case is left out: between the flanks of a maximal unpaired stretch there is no other
+    paired position, so the rule that would separate a junction never fires.
+    """
+    partner = {i: js[-1] for i, js in partners.items() if js}
+    classes = np.array(['ext'] * size, dtype=object)
+    for i in partner:
+        classes[i] = 'stem'
+    i = 0
+    while i < size:
+        if classes[i] != 'ext':
+            i += 1
+            continue
+        j = i
+        while j < size and classes[j] == 'ext':
+            j += 1
+        left, right = i - 1, j
+        if left >= 0 and right < size and left in partner and right in partner:
+            classes[i:j] = 'hairpin' if partner[left] == right else 'internal'
+        i = j
+    return classes
+
+
+def rate_features(sequence: str, pair_map: PairMap) -> Dict[str, np.ndarray]:
+    """Per-position structural features for the rate model, each in [0, 1].
+
+    paired    the position has a canonical (Watson-Crick or wobble) partner
+    noncan    it pairs, but with none of its partners canonically
+    span      the longest canonical pairing distance of the position, over the length
+    hairpin   it is unpaired in a stretch closed by a single pair
+    internal  it is unpaired in a stretch whose two flanks pair, but not with each other:
+              a bulge, an internal loop or a junction strand (an unpaired 5' or 3' end
+              stays at zero and is the reference level of the model)
+
+    These are the five features that a leave-one-family-out fit picks for the natural
+    per-column load (results/ceiling_parametric.md in bachelor_thesis/experiments/profile_hpo:
+    five of them reach Pearson r 0.383 against the 18-feature ridge's 0.385, while the local
+    GC content and the partner count add nothing). That is only how they were chosen:
+    nothing natural is read here, and the weights are searched, not fitted.
+    """
+    size = pair_map.size
+    if len(sequence) != size:
+        raise ValueError(f'Sequence of length {len(sequence)} does not match a pair map of size {size}')
+    partners = canonical_partners(sequence, pair_map)
+    classes = loop_classes(size, partners)
+    paired = np.array([bool(partners[i]) for i in range(size)], float)
+    noncan = np.array([not partners[i] and bool(pair_map.direct_partners(i)) for i in range(size)], float)
+    span = np.array([max((abs(j - i) for j in partners[i]), default=0)
+                     for i in range(size)], float) / max(size - 1, 1)
+    return {'paired': paired, 'noncan': noncan, 'span': span,
+            'hairpin': (classes == 'hairpin').astype(float),
+            'internal': (classes == 'internal').astype(float)}
+
+
+def feature_rates(pair_map: PairMap, sequence: str, weights: Dict[str, float],
+                  rate_mean=None) -> PairMap:
+    """Per-position rates built from the structure: r_i proportional to exp(sum_k w_k x_ik).
+
+    The result is scaled to mean `rate_mean` (the mean of the map's current rates when that
+    is None), so the weights set only the shape of the profile and rate_mean its level.
+    All weights zero gives a flat profile. A common factor on every weight is a gamma on
+    the profile and the `paired` weight is the log of a paired/unpaired rate ratio, so
+    reshape_rates' rate_gamma and rate_paired_scale are not applied on top of this.
+    """
+    unknown = set(weights) - set(RATE_FEATURES)
+    if unknown:
+        raise ValueError(f'Unknown rate features: {sorted(unknown)}')
+    features = rate_features(sequence, pair_map)
+    size = pair_map.size
+    exponent = np.zeros(size)
+    for name in RATE_FEATURES:
+        weight = float(weights.get(name, 0.0))
+        if weight:
+            exponent += weight * features[name]
+    shape = np.exp(exponent - exponent.max())
+    rates = np.array([pair_map.mutation_rate(i) for i in range(size)], float)
+    target = float(rates.mean()) if rate_mean is None else float(rate_mean)
+    return _scaled(pair_map, shape, target)
 
 
 def validate_sequence(sequence):

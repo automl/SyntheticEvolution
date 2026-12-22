@@ -22,7 +22,7 @@ if str(ROOT_DIR) not in sys.path:
 
 from pair_map import PairMap
 from generator_config import (
-    MutationParameters, APPROACHES, build_pair_map, reshape_rates, split_parameters,
+    MutationParameters, APPROACHES, apply_profile, build_pair_map, split_parameters,
     validate_seed, validate_sequence,
 )
 
@@ -381,8 +381,7 @@ def load_request(path):
     parameters, paired, unpaired = split_parameters(request['parameters'])
     structure = request.get('interactions', pairs)
     pair_map = build_pair_map(sequence, structure, paired, unpaired, request.get('mutation_rates'))
-    pair_map = reshape_rates(pair_map, parameters.rate_mean, parameters.rate_gamma,
-                             parameters.rate_paired_scale)
+    pair_map = apply_profile(pair_map, sequence, parameters)
     return request, sequence, pair_map, parameters
 
 
@@ -408,12 +407,6 @@ def prepare_structure(sequence, options, paired, unpaired):
         raise ValueError('Provide --structure, --interactions or --structure_predictor')
     rates = parse_json(options['mutation_rates']) if 'mutation_rates' in options else None
     return build_pair_map(sequence, raw, paired, unpaired, rates)
-
-
-def reshaped(pair_map, parameters):
-    """Apply the profile settings to a PairMap's per-position rates."""
-    return reshape_rates(pair_map, parameters.rate_mean, parameters.rate_gamma,
-                         parameters.rate_paired_scale)
 
 
 def legacy_output_name(options, parameters, sequence, paired, unpaired):
@@ -490,7 +483,8 @@ def prepare_af3_json(args):
         if 'rna' not in chain:
             continue
         sequence = validate_sequence(chain['rna']['sequence'])
-        pair_map = reshaped(prepare_structure(sequence, options, paired, unpaired), parameters)
+        pair_map = apply_profile(prepare_structure(sequence, options, paired, unpaired),
+                                 sequence, parameters)
         msas[i] = generator.generate(sequence, pair_map)
         show_generation(msas[i], pair_map, options)
     if not msas:

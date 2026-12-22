@@ -9,11 +9,12 @@ from numbers import Integral, Real
 from typing import Optional
 # Re-export existing helpers for compatibility with older callers.
 from pair_map import (
-    build_pair_map, probability, reshape_rates, validate_sequence,
-    DEFAULT_MUTATION_RATE_PAIRED, DEFAULT_MUTATION_RATE_UNPAIRED,
+    build_pair_map, feature_rates, probability, rate_features, reshape_rates, validate_sequence,
+    RATE_FEATURES, DEFAULT_MUTATION_RATE_PAIRED, DEFAULT_MUTATION_RATE_UNPAIRED,
 )
 
 APPROACHES = ('watson_crick', 'covariance', 'watson_crick_cov', 'original', 'none')
+RATE_MODELS = ('given', 'features')
 WATSON_CRICK = {'A': 'U', 'C': 'G', 'G': 'C', 'U': 'A'}
 WOBBLE = {'G': 'U', 'U': 'G'}
 
@@ -60,9 +61,21 @@ class MutationParameters:
     # reshape the per-position rates (see pair_map.reshape_rates) instead of adding more
     # mutation machinery. rate_mean None keeps the mean of the supplied rates; the two
     # others are neutral at 1.0, so old configs are unaffected.
+    #
+    # rate_model 'given' reshapes the rates the PairMap already holds (a supplied profile,
+    # or the paired/unpaired scalars) with rate_gamma and rate_paired_scale. 'features'
+    # ignores those two and builds the profile from the structure instead, with one weight
+    # per feature of pair_map.rate_features; the weights are meant to be searched, which is
+    # how a profile is shaped without a predictor fitted to natural alignments.
     rate_mean: Optional[float] = None
     rate_gamma: float = 1.0
     rate_paired_scale: float = 1.0
+    rate_model: str = 'given'
+    rate_w_paired: float = 0.0
+    rate_w_noncan: float = 0.0
+    rate_w_span: float = 0.0
+    rate_w_hairpin: float = 0.0
+    rate_w_internal: float = 0.0
     # Substitution spectrum: relative weight of the transition (A<->G, C<->U) against each
     # of the two transversions. Natural RNA MSAs have a transition share of 0.52
     # (kappa 2.2), every synthetic arm measured so far 0.34 (kappa 1.0, uniform).
@@ -73,6 +86,10 @@ class MutationParameters:
     trunc5_prob: float = 0.0
     trunc3_prob: float = 0.0
     trunc_len_mean: float = 0.0
+
+    def rate_weights(self):
+        """The rate model's weights, keyed as pair_map.rate_features names them."""
+        return {name: getattr(self, f'rate_w_{name}') for name in RATE_FEATURES}
 
     def pair_mutation_probabilities(self):
         """Partner base -> probability of each replacement base.
@@ -101,10 +118,25 @@ class MutationParameters:
             value = getattr(self, name)
             if isinstance(value, bool) or not isinstance(value, Real) or not 0 < value <= 20:
                 raise ValueError(f'{name} must be a number in (0, 20]')
+        if self.rate_model not in RATE_MODELS:
+            raise ValueError(f'rate_model must be one of {list(RATE_MODELS)}')
+        for name in RATE_FEATURES:
+            value = getattr(self, f'rate_w_{name}')
+            if isinstance(value, bool) or not isinstance(value, Real) or not -20 <= value <= 20:
+                raise ValueError(f'rate_w_{name} must be a number in [-20, 20]')
+        exempt = {'N', 'pair_mutation_approach', 'rate_mean', 'rate_gamma', 'rate_paired_scale',
+                  'kappa', 'rate_model'} | {f'rate_w_{name}' for name in RATE_FEATURES}
         for field in fields(self):
-            if field.name not in ('N', 'pair_mutation_approach', 'rate_mean',
-                                  'rate_gamma', 'rate_paired_scale', 'kappa'):
+            if field.name not in exempt:
                 probability(getattr(self, field.name), field.name)
+
+
+def apply_profile(pair_map, sequence, parameters):
+    """The per-position rates the parameters ask for: reshaped, or built from the structure."""
+    if parameters.rate_model == 'features':
+        return feature_rates(pair_map, sequence, parameters.rate_weights(), parameters.rate_mean)
+    return reshape_rates(pair_map, parameters.rate_mean, parameters.rate_gamma,
+                         parameters.rate_paired_scale)
 
 
 def split_parameters(values):
