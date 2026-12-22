@@ -27,13 +27,13 @@ def main():
     ws_root, dataset, fingerprint = prepare_run(config)
 
     # Without `trials`, one trial of the `fixed` parameters that keeps its logs.
-    # Each listed trial runs in trials/<name>/ with its own parameters and
-    # seeds; its logs are not kept (many files), a failure report holds them.
+    # Each listed trial runs in trials/<name>/ with its own parameters, seeds
+    # and optional control; its logs are not kept (many files), a failure report holds them.
     if 'trials' in config:
         trials = [
             (
                 trial['name'], ws_root / 'trials' / trial['name'],
-                {**config, **{key: trial[key] for key in ('shs_seed', 'af3_seed') if key in trial}},
+                {**config, **{key: trial[key] for key in ('shs_seed', 'af3_seed', 'control') if key in trial}},
                 trial.get('parameters'), False,
             )
             for trial in config['trials']

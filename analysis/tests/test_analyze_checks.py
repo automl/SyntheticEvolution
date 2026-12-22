@@ -33,6 +33,8 @@ def exports(tmp_path):
         dict(name='nomsa_s1', check='baseline'),
         dict(name='nomsa_s2', check='baseline'),  # failed: no result
         dict(name='nomsa_s3', check='baseline'),
+        dict(name='c7_shuffled_s1', check='control', control='shuffled_columns', base=7),
+        dict(name='c7_shuffled_s2', check='control', control='shuffled_columns', base=7),
     ]
     write(checks / 'manifest.json', dict(trials=trials))
     # (loss of a, prediction of a, loss of b, prediction of b) per trial
@@ -42,10 +44,12 @@ def exports(tmp_path):
         'c7_s2': (0.5, [], 0.25, [[1, 2]]),
         'nomsa_s1': (1.0, [], 1.0, []),
         'nomsa_s3': (1.0, [], 0.5, [[0, 3]]),  # DSSR failed on a
+        'c7_shuffled_s1': (1.0, [], 1.0, []),
+        'c7_shuffled_s2': (0.75, [], 1.0, []),
     }
     for name, (loss_a, pred_a, loss_b, pred_b) in values.items():
         write(checks / 'trials' / name / 'trial_result.json', dict(
-            loss=(loss_a + loss_b) / 2, shs_seed=1, af3_seed=1,
+            loss=(loss_a + loss_b) / 2, shs_seed=int(name[-1]) if name[-1].isdigit() else 9, af3_seed=1,
             scores=[dict(id='a', loss=loss_a, target_pairs=TRAIN['pairs'], predicted_pairs=pred_a),
                     dict(id='b', loss=loss_b, target_pairs=HELDOUT['pairs'], predicted_pairs=pred_b)]))
     result = json.loads((checks / 'trials' / 'nomsa_s3' / 'trial_result.json').read_text())
@@ -74,6 +78,13 @@ def test_summary_splits_train_and_heldout_and_compares_with_hpo(exports, tmp_pat
     # The failed RNA counts with loss 1.0.
     assert (baseline['seeds'], baseline['train_mean'], baseline['heldout_mean']) == (2, 1.0, 0.75)
     assert 'nomsa_s2 has no result' in caplog.text
+    # A control is its own group, not part of its config's seed statistics.
+    control = summary['c7 shuffled']
+    assert (control['seeds'], control['train_mean'], control['heldout_mean']) == (2, 0.875, 1.0)
+    assert math.isnan(control['hpo_loss'])
+    # Paired by seed: train (1.0 - 0.0, 0.75 - 0.5), held-out (1.0 - 0.5, 1.0 - 0.25).
+    assert (control['gap_to_config_train'], control['gap_to_config_heldout']) == (0.625, 0.625)
+    assert math.isnan(c7['gap_to_config_train']) and math.isnan(baseline['gap_to_config_train'])
 
     stability = read(output / 'stability.csv')
     # Seeds only: a: {(0,3)} vs {} -> 0; b: {(0,3)} vs {(1,2)} -> 0.
@@ -83,9 +94,11 @@ def test_summary_splits_train_and_heldout_and_compares_with_hpo(exports, tmp_pat
     assert stability['no MSAa']['pairwise_f1'] == 'nan'
     assert stability['no MSAa']['loss_mean'] == '1.0'
     predictions = (output / 'predictions.txt').read_text().splitlines()
-    assert predictions[:4] == ['a (train)', '  sequence  ACGU', '  target    (..)', '  c7_hpo    (..)  loss 0.250']
-    assert '  nomsa_s1  ....  loss 1.000' in predictions
-    assert '  nomsa_s3  (scoring failed)  loss 1.000  [CalledProcessError: dssr exit 1]' in predictions
+    # Names are padded to the longest trial name (c7_shuffled_s1).
+    assert predictions[:4] == ['a (train)', '  sequence        ACGU', '  target          (..)',
+                               '  c7_hpo          (..)  loss 0.250']
+    assert '  nomsa_s1        ....  loss 1.000' in predictions
+    assert '  nomsa_s3        (scoring failed)  loss 1.000  [CalledProcessError: dssr exit 1]' in predictions
     assert sorted(path.name for path in output.iterdir()) == [
         'per_rna_loss.png', 'predictions.txt', 'seed_spread.png', 'stability.csv', 'stability.png', 'summary.csv', 'trials.csv']
 

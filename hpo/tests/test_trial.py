@@ -144,6 +144,37 @@ def fail_dssr_on_second(case, failure):
 
 # ---- Successful trial -------------------------------------------------------
 
+@pytest.mark.parametrize('control', run.CONTROLS)
+def test_a_control_changes_what_the_generator_or_af3_gets_and_is_part_of_the_signature(trial_case, control):
+    config, rows, directory, requests, generation, af3, _ = trial_case
+    config.update(control=control, shs_seed=1)  # seed 11 happens to keep the order of 4 columns
+    a3m = '>query\nACGU\n>sample_0\nUGCA\n>sample_1\nAAcCU'
+    generate = generation.side_effect
+
+    def generate_msa(args, **kwargs):
+        generate(args, **kwargs)
+        Path(args[5]).write_text(json.dumps(dict(sequences=[dict(rna=dict(id='A', unpairedMsa=a3m))])))
+    generation.side_effect = generate_msa
+
+    run_pipeline(trial_case)
+    # paired: ACGU with [[0, 3]] mirrors onto itself; its rates are reversed (all equal).
+    assert requests[0]['pairs'] == [[0, 3]]
+    msa = json.loads(member_text(directory / 'rna_00000.tar.gz', 'rna_00000_data.json'))['sequences'][0]['rna']['unpairedMsa']
+    expected = a3m if control == 'decoy_contacts' else run.control_msa(a3m, control, config['shs_seed'], 'ACGU')
+    assert msa == expected
+    assert (msa != a3m) == (control != 'decoy_contacts')
+    result = json.loads((directory / 'trial_result.json').read_text())
+    assert result['control'] == control
+    # The same directory without the control is another trial.
+    del config['control']
+    with pytest.raises(ValueError, match='Trial parameters changed'):
+        run_pipeline(trial_case)
+
+
+def test_a_trial_without_control_has_none_in_its_result(trial_case):
+    run_pipeline(trial_case)
+    assert 'control' not in json.loads((trial_case[2] / 'trial_result.json').read_text())
+
 def test_fresh_trial_publishes_one_archive_per_rna(trial_case):
     config, rows, directory, requests, generation, af3, dssr = trial_case
     assert run_pipeline(trial_case) == pytest.approx(0.5)

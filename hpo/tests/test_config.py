@@ -136,6 +136,7 @@ def test_standalone_warns_about_search_and_keeps_fixed(load, neps, caplog):
 
 def test_standalone_trials_are_named_variants_with_optional_seeds(load, standalone):
     trials = [{'name': 'best_s1', 'base': 7, 'shs_seed': 1, 'af3_seed': 1, 'parameters': {'N': 8}},
+              {'name': 'best_decoy', 'control': 'decoy_contacts', 'parameters': {'N': 8}},
               {'name': 'nomsa', 'parameters': {'N': 1}}]
     assert load(dict(standalone, trials=trials))['trials'] == trials
 
@@ -150,6 +151,7 @@ def test_standalone_trials_are_named_variants_with_optional_seeds(load, standalo
     ([{'name': 'a', 'parameters': [1]}], 'trials.a.parameters'),
     ([{'name': 'a', 'shs_seed': -1}], 'trials.a.shs_seed'),
     ([{'name': 'a', 'af3_seed': True}], 'trials.a.af3_seed'),
+    ([{'name': 'a', 'control': 'shuffle'}], 'trials.a.control'),
 ])
 def test_invalid_trials_are_rejected(load, standalone, trials, match):
     with pytest.raises(ValueError, match=match):

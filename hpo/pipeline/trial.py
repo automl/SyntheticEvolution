@@ -15,8 +15,8 @@ import logging
 logger = logging.getLogger(__name__)
 
 from hpo.pipeline.run import (
-    Dataset, GENERATOR_DIRS, normalize_pairs, scratch_root, shs_generation_request, typed_parameters,
-    write_json,
+    ALPHABETS, Dataset, GENERATOR_DIRS, control_msa, normalize_pairs, scratch_root, shs_generation_request,
+    typed_parameters, write_json,
 )
 import hpo.pipeline.archive as archive
 import hpo.pipeline.extraction as extraction
@@ -179,11 +179,15 @@ def run_pipeline(
         fingerprint=identity, parameters=trial_parameters,
         shs_seed=config['shs_seed'], af3_seed=config['af3_seed'],
     )
+    # Only when set, so results of trials without a control stay valid.
+    if config.get('control'):
+        trial_signature['control'] = config['control']
 
     # A finished trial keeps only its result, which also holds the signature.
     if trial_result_path.exists():
         result = json.loads(trial_result_path.read_text())
-        if {key: result.get(key) for key in trial_signature} != trial_signature:
+        # 'control' also when this trial has none: a control's result is not this trial's.
+        if {key: result[key] for key in (*trial_signature, 'control') if key in result} != trial_signature:
             raise ValueError('Trial parameters changed; choose a fresh trial directory')
         logger.info('Using existing result from %s', trial_result_path)
         return result['loss']
@@ -255,6 +259,9 @@ def _generate(
     ``af3_msa_search`` there is no generator: the input has no MSA, so AF3
     searches the module's databases, and ``templates: []``, so AF3 cannot copy
     a known structure.
+
+    A trial's ``control`` (run.CONTROLS) changes the generator's contacts or
+    the generated MSA; AF3's data.json then holds the MSA AF3 really got.
     """
     chain_type = row['type']
     request_path = task_scratch / 'shs_generation_request.json'
@@ -267,7 +274,7 @@ def _generate(
         ))
         return af3_input_path
     write_json(request_path, shs_generation_request(
-        row, index, trial_parameters, config['shs_seed'], config['af3_seed']
+        row, index, trial_parameters, config['shs_seed'], config['af3_seed'], config.get('control')
     ))
 
     # Run the generator directly in its SHS environment. It writes
@@ -287,6 +294,12 @@ def _generate(
         )
     if not af3_input_path.is_file():
         raise RuntimeError(f"SHS generation completed without creating af3_input.json for {row['id']}")
+    if config.get('control') in ('shuffled_columns', 'random_msa'):
+        af3_input = json.loads(af3_input_path.read_text())
+        chain = af3_input['sequences'][0][chain_type]
+        chain['unpairedMsa'] = control_msa(
+            chain['unpairedMsa'], config['control'], config['shs_seed'], ALPHABETS[chain_type])
+        write_json(af3_input_path, af3_input)
     return af3_input_path
 
 

@@ -125,7 +125,7 @@ def _export_shs(
         task_target.mkdir(parents=True, exist_ok=True)
         (task_target / "af3_input.json").write_bytes(archive.read_data_json(path))
         seeds = [result.get(key, run_metadata["config"][key]) for key in ("shs_seed", "af3_seed")]
-        request = shs_generation_request(rows[index], index, result["parameters"], *seeds)
+        request = shs_generation_request(rows[index], index, result["parameters"], *seeds, result.get("control"))
         (task_target / "shs_generation_request.json").write_text(json.dumps(request, indent=2) + "\n")
         written += [task_target / "af3_input.json", task_target / "shs_generation_request.json"]
         if include_archives:

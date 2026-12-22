@@ -53,7 +53,13 @@ def test_trials_reproduce_reseed_and_compare_with_the_baseline(export):
     config = make_checks(export, export.parent / 'checks', top_n=2, seeds=2)
     trials = {trial['name']: trial for trial in config['trials']}
     # Seeds 1 and 3: the HPO seed 2 is kept for the reproduction trials.
-    assert list(trials) == ['c2_hpo', 'c2_s1', 'c2_s3', 'c3_hpo', 'c3_s1', 'c3_s3', 'nomsa_s1', 'nomsa_s3']
+    assert list(trials) == ['c2_hpo', 'c2_s1', 'c2_s3', 'c3_hpo', 'c3_s1', 'c3_s3', 'nomsa_s1', 'nomsa_s3',
+                            'c2_shuffled_s1', 'c2_shuffled_s3', 'c2_decoy_s1', 'c2_decoy_s3',
+                            'c2_random_s1', 'c2_random_s3']
+    # Controls: the best config only, with its parameters (same depth) and the seeds of its seed trials.
+    assert trials['c2_decoy_s3'] == dict(trials['c2_s3'], name='c2_decoy_s3', check='control',
+                                         control='decoy_contacts')
+    assert [trials[f'c2_{name}_s1']['control'] for name in ('shuffled', 'decoy', 'random')] == list(run.CONTROLS)
     assert trials['c2_hpo'] == dict(name='c2_hpo', check='reproduction', base=2, shs_seed=2, af3_seed=2,
                                     parameters={'mutation_rate_paired': 0.2, 'N_extra': 4,
                                                 'pair_mutation_approach': 'covariance'})
@@ -75,7 +81,13 @@ def test_written_config_is_a_valid_standalone_run(export, monkeypatch):
     loaded = load_config(export.parent / 'checks' / 'config.yaml', mode='standalone', submitting_controller=True)
     assert loaded['run_name'] == 'test-run-checks'
     assert loaded['input'] == '/helix/checks/dataset'
-    assert [trial['name'] for trial in loaded['trials']] == ['c2_hpo', 'c2_s1', 'nomsa_s1']
+    assert [trial['name'] for trial in loaded['trials']] == [
+        'c2_hpo', 'c2_s1', 'nomsa_s1', 'c2_shuffled_s1', 'c2_decoy_s1', 'c2_random_s1']
+
+
+def test_run_name_can_be_set_for_a_check_run_that_cannot_be_resumed(export):
+    assert make_checks(export, export.parent / 'checks')['run_name'] == 'test-run-checks'
+    assert make_checks(export, export.parent / 'checks2', run_name='test-run-checks-2')['run_name'] == 'test-run-checks-2'
 
 
 def test_dataset_holds_the_training_rows_and_the_heldout_rnas(export, tmp_path):

@@ -5,8 +5,13 @@ Reads the check run's ``results/`` and the HPO export it checks (for the HPO
 losses and the training RNAs). Writes into ``analysis/`` next to ``results/``:
 
 - ``trials.csv``: per trial, the loss on all, train and held-out RNAs.
-- ``summary.csv``: per config (and baseline), HPO loss, reproduction, and the
-  mean and standard deviation over the new seeds on train and held-out RNAs.
+- ``summary.csv``: per config (and baseline, and control of a config), HPO
+  loss, reproduction, and the mean and standard deviation over the new seeds
+  on train and held-out RNAs. Controls (``c<id> shuffled``, ``c<id> decoy``,
+  ``c<id> random``) also have ``gap_to_config_*``: the mean of the control's
+  loss minus the config's loss with the same seeds. A control that does not
+  score clearly worse than its config (gap near 0) means the config's score
+  does not come from the MSA's content.
 - ``stability.csv``: per config and RNA, the mean pairwise F1 between the
   seeds' predicted pairs (1 = the same prediction for every seed; RNAs whose
   scoring failed are left out), and the mean and standard deviation of the
@@ -14,7 +19,7 @@ losses and the training RNAs). Writes into ``analysis/`` next to ``results/``:
 - ``predictions.txt``: per RNA the target and every trial's prediction in
   dot-bracket notation, with its loss.
 - ``seed_spread.png``, ``per_rna_loss.png`` (where a config gains over the
-  baseline) and ``stability.png``.
+  baseline) and ``stability.png``; all three show the controls as groups.
 """
 
 import argparse
@@ -40,6 +45,7 @@ from analysis.modules.dotbracket import pairs_to_dotbracket
 
 LOGGER = logging.getLogger("analyze_checks")
 SERIES = "#2a78d6"
+CONTROL = "#eb6834"
 INK = "#0b0b0b"
 MUTED = "#52514e"
 # Categorical slots in fixed order; the first three stay apart for color-blind readers.
@@ -83,6 +89,8 @@ def load(results: Path, hpo_results: Path) -> tuple[list[dict], dict[str, float]
         result = json.loads(path.read_text())
         base = trial.get("base")
         group = f"c{base}" if base is not None else "no MSA" if trial.get("check") == "baseline" else trial["name"]
+        if trial.get("control"):
+            group += f" {trial['control'].split('_')[0]}"  # e.g. "c7 shuffled"
         trials.append(dict(trial, group=group, check=trial.get("check", "seed"), result=result))
     return trials, hpo_losses, split, {row["id"]: row["sequence"] for row in dataset}
 
@@ -107,7 +115,12 @@ def summary_rows(rows: list[dict], hpo_losses: dict[str, float]) -> list[dict]:
         seeds = [row for row in members if row["check"] != "reproduction"]
         reproduction = [row["loss_train"] for row in members if row["check"] == "reproduction"]
         base = members[0]["base"]
-        hpo = hpo_losses.get(str(base), math.nan) if base is not None else math.nan
+        control = members[0]["check"] == "control"
+        hpo = hpo_losses.get(str(base), math.nan) if base is not None and not control else math.nan
+        # Control minus its config, paired by seeds.
+        config = {(r["shs_seed"], r["af3_seed"]): r for r in rows
+                  if control and r["group"] == f"c{base}" and r["check"] == "seed"}
+        pairs = [(r, config[r["shs_seed"], r["af3_seed"]]) for r in seeds if (r["shs_seed"], r["af3_seed"]) in config]
         summary.append(dict(
             group=group, hpo_loss=hpo,
             reproduction_train=reproduction[0] if reproduction else math.nan,
@@ -116,6 +129,9 @@ def summary_rows(rows: list[dict], hpo_losses: dict[str, float]) -> list[dict]:
             train_mean=_mean([r["loss_train"] for r in seeds]), train_sd=_sd([r["loss_train"] for r in seeds]),
             heldout_mean=_mean([r["loss_heldout"] for r in seeds if not math.isnan(r["loss_heldout"])]),
             heldout_sd=_sd([r["loss_heldout"] for r in seeds if not math.isnan(r["loss_heldout"])]),
+            gap_to_config_train=_mean([c["loss_train"] - r["loss_train"] for c, r in pairs]),
+            gap_to_config_heldout=_mean([c["loss_heldout"] - r["loss_heldout"] for c, r in pairs
+                                         if not math.isnan(c["loss_heldout"])]),
         ))
     return summary
 
@@ -186,7 +202,10 @@ def _style(ax) -> None:
 
 
 def plot_seed_spread(rows: list[dict], summary: list[dict], path: Path) -> None:
-    """Loss per config: new seeds (dots), their mean, reproduction and HPO loss."""
+    """Loss per config: new seeds (dots), their mean, reproduction and HPO loss.
+
+    Controls are drawn in their own color, after a separating line.
+    """
     groups = [row["group"] for row in summary]
     parts = [("train", "Train RNAs")] + (
         [("heldout", "Held-out RNAs")] if any(not math.isnan(r["loss_heldout"]) for r in rows) else [])
@@ -196,10 +215,12 @@ def plot_seed_spread(rows: list[dict], summary: list[dict], path: Path) -> None:
         _style(ax)
         for x, group in enumerate(groups):
             seeds = [r[f"loss_{part}"] for r in rows if r["group"] == group and r["check"] != "reproduction"]
+            control = any(r["check"] == "control" for r in rows if r["group"] == group)
             # Spread the seeds a little, so equal losses stay visible.
             offsets = [0.2 * (i / (len(seeds) - 1) - 0.5) if len(seeds) > 1 else 0 for i in range(len(seeds))]
-            ax.scatter([x + o for o in offsets], seeds, s=36, color=SERIES, edgecolor="white", linewidth=1,
-                       zorder=3, label="new seeds")
+            ax.scatter([x + o for o in offsets], seeds, s=36, color=CONTROL if control else SERIES,
+                       edgecolor="white", linewidth=1, zorder=3,
+                       label="control of the best config (same seeds)" if control else "new seeds")
             if seeds:
                 ax.hlines(_mean(seeds), x - 0.25, x + 0.25, color=INK, linewidth=2, zorder=4, label="seed mean")
             if part == "train":
@@ -209,6 +230,10 @@ def plot_seed_spread(rows: list[dict], summary: list[dict], path: Path) -> None:
                               linestyles="dashed", zorder=4, label="HPO loss")
                 ax.scatter([x + 0.3], [row["reproduction_train"]], marker="o", s=70, facecolor="none",
                            edgecolor=INK, linewidth=1.5, zorder=5, label="reproduction (HPO seeds)")
+        controls = [x for x, group in enumerate(groups)
+                    if any(r["check"] == "control" for r in rows if r["group"] == group)]
+        if controls:
+            ax.axvline(controls[0] - 0.5, color=MUTED, linewidth=0.8)
         ax.set_xticks(range(len(groups)), groups)
         ax.set_title(title, color=INK, loc="left")
     axes[0][0].set_ylabel("loss (mean over RNAs)", color=INK)
@@ -235,7 +260,10 @@ def plot_per_rna(trials: list[dict], split: dict[str, str], path: Path) -> None:
             losses.setdefault((trial["group"], score["id"]), []).append(score["loss"])
     configs = [g for g in groups if g != "no MSA"]
     step = 0.6 / max(len(groups) - 1, 1)
-    fig, ax = plt.subplots(figsize=(7, 1.2 + 0.45 * len(rna_ids)))
+    # Room for every group's line per RNA, and for a legend of up to 4 groups per row.
+    legend_rows = math.ceil(len(groups) / 4)
+    height = 1.0 + 0.3 * legend_rows + max(0.45, 0.11 * len(groups)) * len(rna_ids)
+    fig, ax = plt.subplots(figsize=(7, height))
     _style(ax)
     ax.grid(axis="y", visible=False)
     ax.grid(axis="x", color="#e5e4e0", linewidth=0.8)
@@ -259,8 +287,8 @@ def plot_per_rna(trials: list[dict], split: dict[str, str], path: Path) -> None:
     ax.set_xlim(-0.02, 1.02)
     ax.set_xlabel("loss (dot: mean over seeds, line: seed range)", color=INK)
     ax.set_title("Loss per RNA", color=INK, loc="left")
-    fig.legend(loc="upper center", ncol=len(groups), frameon=False)
-    fig.tight_layout(rect=(0, 0, 1, 1 - 0.5 / (1.2 + 0.45 * len(rna_ids))))
+    fig.legend(loc="upper center", ncol=min(len(groups), 4), frameon=False)
+    fig.tight_layout(rect=(0, 0, 1, 1 - (0.2 + 0.3 * legend_rows) / height))
     fig.savefig(path, dpi=150)
     plt.close(fig)
 
@@ -272,7 +300,7 @@ def plot_stability(rows: list[dict], path: Path) -> None:
     value = {(row["group"], row["rna_id"]): row["pairwise_f1"] for row in rows}
     split = {row["rna_id"]: row["split"] for row in rows}
     grid = [[value.get((group, rna_id), math.nan) for group in groups] for rna_id in rna_ids]
-    fig, ax = plt.subplots(figsize=(2.5 + 0.9 * len(groups), 1.2 + 0.32 * len(rna_ids)))
+    fig, ax = plt.subplots(figsize=(2.5 + 1.2 * len(groups), 1.2 + 0.32 * len(rna_ids)))
     image = ax.imshow(grid, cmap="Blues", vmin=0, vmax=1, aspect="auto")
     ax.set_xticks(range(len(groups)), groups)
     ax.set_yticks(range(len(rna_ids)), [f"{r} (held-out)" if split[r] == "heldout" else r for r in rna_ids])
@@ -301,6 +329,13 @@ def analyze(results: Path, hpo_results: Path, output: Path) -> list[dict]:
     plot_per_rna(trials, split, output / "per_rna_loss.png")
     plot_stability(stability, output / "stability.png")
     for row in summary:
+        if not math.isnan(row["gap_to_config_train"]):
+            LOGGER.info(
+                "%s (control): train %.4f ± %.4f, %+.4f to its config | held-out %.4f ± %.4f, %+.4f (%d seeds)",
+                row["group"], row["train_mean"], row["train_sd"], row["gap_to_config_train"],
+                row["heldout_mean"], row["heldout_sd"], row["gap_to_config_heldout"], row["seeds"],
+            )
+            continue
         LOGGER.info(
             "%s: HPO %.4f | reproduction %+.4f | train %.4f ± %.4f | held-out %.4f ± %.4f (%d seeds)",
             row["group"], row["hpo_loss"], row["reproduction_diff"], row["train_mean"], row["train_sd"],
