@@ -307,7 +307,9 @@ def score_row(row, predicted, *, objective="f1", wl_iterations=DEFAULT_WL_ITERAT
         return score_soft_pairs(map(tuple, row["pairs"]), predicted)
 
     if objective == "f1_weighted":
-        return score_weighted_pairs(row["pair_weights"], predicted)
+        # A row without pairs needs no weights; validate_config_for_dataset requires
+        # them for every row that has pairs, before anything is submitted.
+        return score_weighted_pairs(row.get("pair_weights", []), predicted)
 
     if objective == "wl":
         return score_wl(

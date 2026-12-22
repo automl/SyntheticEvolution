@@ -190,6 +190,7 @@ def resolved_reference(path):
 
 @needs_usalign
 def test_tm_of_an_mmcif_model_against_a_pdb_reference_with_unresolved_residues(tmp_path):
+    pytest.importorskip('Bio')      # ca_cif writes the model with Bio.PDB, as the lddt tests do
     reference = resolved_reference(tmp_path / 'reference.pdb')
     assert score_tm(ca_cif(tmp_path / 'model.cif'), reference)['tm'] == pytest.approx(1.0)
     assert score_tm(ca_cif(tmp_path / 'noisy.cif', coordinates=NOISY), reference)['tm'] < 0.9

@@ -604,6 +604,24 @@ def test_tm_objective_scores_each_af3_model_against_its_reference(trial_case, mo
     assert [score['tm'] for score in scores] == [0.75, 0.75]
 
 
+def test_weighted_objective_uses_the_rows_pair_weights(trial_case):
+    config, rows, directory, *_ = trial_case
+    config['scoring_objective'] = 'f1_weighted'
+    # The fake DSSR finds (0, 3); the missed pair (1, 2) carries four times its weight.
+    rows[0]['pairs'] = [(0, 3), (1, 2)]
+    rows[0]['pair_weights'] = [[0, 3, 1.0], [1, 2, 4.0]]
+    rows[1]['pairs'], rows[1]['pair_weights'] = [], []
+
+    loss = run_pipeline(trial_case)
+    scores = json.loads((directory / 'trial_result.json').read_text())['scores']
+    # weights normalised to mean 1: tp 0.4, fn 1.6, fp 0
+    assert scores[0]['loss'] == pytest.approx(1 - 2 * 0.4 / (2 * 0.4 + 1.6))
+    # the heavier pair found instead would score much better than the lighter one
+    assert scores[0]['loss'] > 0.6
+    assert scores[1]['loss'] == 1.0          # no target pair, one predicted
+    assert loss == pytest.approx((scores[0]['loss'] + 1.0) / 2)
+
+
 def test_parameters_are_stored_only_for_chain_types_in_the_dataset(trial_case):
     config, rows, directory, *_ = trial_case
     config['generators']['protein'] = {'python': '/test/protein/bin/python', 'fixed': {'N': 5}}
