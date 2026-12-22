@@ -346,17 +346,23 @@ def rate_features(sequence: str, pair_map: PairMap) -> Dict[str, np.ndarray]:
 
     paired    the position has a canonical (Watson-Crick or wobble) partner
     noncan    it pairs, but with none of its partners canonically
-    span      the longest canonical pairing distance of the position, over the length
+    span      the longest canonical pairing distance of the position, over size - 1, so that
+              a pair between the two ends reaches exactly 1
     hairpin   it is unpaired in a stretch closed by a single pair
     internal  it is unpaired in a stretch whose two flanks pair, but not with each other:
               a bulge, an internal loop or a junction strand (an unpaired 5' or 3' end
               stays at zero and is the reference level of the model)
 
     These are the five features that a leave-one-family-out fit picks for the natural
-    per-column load (results/ceiling_parametric.md in bachelor_thesis/experiments/profile_hpo:
-    five of them reach Pearson r 0.383 against the 18-feature ridge's 0.385, while the local
-    GC content and the partner count add nothing). That is only how they were chosen:
-    nothing natural is read here, and the weights are searched, not fitted.
+    per-column load (results/ceiling_parametric.md in bachelor_thesis/experiments/profile_hpo,
+    while the local GC content and the partner count add nothing). Fitted as weights on these
+    five, measured on the same base-identity reading of `canonical` that this function uses,
+    they reach Pearson r 0.374; the ridge they replace reached 0.385 with 18 features and with
+    DSSR's Leontis-Westhof annotation, which a generator never has. So the predictor is worth
+    0.011 here, inside the fold noise of that table.
+
+    That is only how the five were chosen: nothing natural is read here, and the weights are
+    searched, not fitted.
     """
     size = pair_map.size
     if len(sequence) != size:
