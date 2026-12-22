@@ -5,6 +5,7 @@ import hashlib
 import json
 import subprocess
 import math
+import random
 import re
 import yaml
 from typing import Any
@@ -26,6 +27,11 @@ GENERATOR_DIRS = {
 
 # Allowed residues per chain type, mirroring each generator's validate_sequence.
 ALPHABETS = {'rna': 'ACGU', 'protein': 'ACDEFGHIKLMNPQRSTVWY'}
+
+# Negative controls of a standalone trial (written by hpo/make_checks.py). All
+# keep the depth N of the trial's parameters; see control_msa and
+# shs_generation_request.
+CONTROLS = ('shuffled_columns', 'decoy_contacts', 'random_msa')
 
 Dataset = list[dict[str, Any]]
 
@@ -194,6 +200,8 @@ def load_config(path, *, mode, submitting_controller=False):
             if not isinstance(trial.get('parameters', {}), dict):
                 raise ValueError(f'trials.{name}.parameters must be a YAML mapping')
             require_seeds({**config, **trial}, f'trials.{name}.')
+            if trial.get('control') not in (None, *CONTROLS):
+                raise ValueError(f"trials.{name}.control must be one of {', '.join(CONTROLS)}")
 
     if mode == 'standalone':
         if search:
@@ -451,19 +459,58 @@ def typed_parameters(config, rows, parameters=None):
 GENERATOR_ROW_KEYS = ('id', 'sequence', 'pairs', 'interactions', 'mutation_rates')
 
 
-def shs_generation_request(row, index, parameters, shs_seed, af3_seed):
+def shs_generation_request(row, index, parameters, shs_seed, af3_seed, control=None):
     """The generator's input for one chain; the exporter rebuilds it the same way.
 
     ``parameters`` maps chain type to generator parameters, as stored in the
     trial result; the row's own type selects its entry.
+
+    Control ``decoy_contacts``: the generator gets the pairs mirrored along the
+    sequence, (i, j) -> (L-1-j, L-1-i), with their strengths and the mutation
+    rates of their positions. Same number of contacts and same separations, at
+    the wrong positions. Scoring keeps the row's true pairs.
     """
+    fields = {key: row[key] for key in GENERATOR_ROW_KEYS if key in row}
+    if control == 'decoy_contacts':
+        last = len(row['sequence']) - 1
+        for key in ('pairs', 'interactions'):
+            if key in fields:
+                fields[key] = sorted([last - j, last - i, *rest] for i, j, *rest in fields[key])
+        if 'mutation_rates' in fields:
+            fields['mutation_rates'] = fields['mutation_rates'][::-1]
     return dict(
-        **{key: row[key] for key in GENERATOR_ROW_KEYS if key in row},
+        **fields,
         task_name=f'rna_{index:05d}',  # task directories keep this name for every type
         parameters=parameters[row['type']],
         shs_seed=shs_seed,
         af3_seed=af3_seed,
     )
+
+
+def control_msa(a3m: str, control: str, seed: int, alphabet: str) -> str:
+    """The generated A3M with its non-query rows replaced for a control.
+
+    The query row, the headers and the number of rows stay.
+
+    - ``shuffled_columns``: one random permutation of the column positions for
+      all rows, so the rows no longer line up with the query (each row keeps
+      its residues; an insertion moves with the column it follows).
+    - ``random_msa``: every row is random residues of ``alphabet``, without
+      gaps or insertions.
+    """
+    rng = random.Random(seed)
+    lines = a3m.split('\n')
+    order = list(range(len(lines[1])))
+    rng.shuffle(order)
+    for number in range(3, len(lines), 2):
+        if control == 'random_msa':
+            lines[number] = ''.join(rng.choices(alphabet, k=len(order)))
+        else:
+            # A cell is one aligned column with the insertion (lowercase) before it.
+            cells = re.findall(r'[a-z]*[A-Z-]', lines[number])
+            tail = lines[number][sum(map(len, cells)):]
+            lines[number] = ''.join(cells[position] for position in order) + tail
+    return '\n'.join(lines)
 
 
 def create_dataset(path) -> Dataset:

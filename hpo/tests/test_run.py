@@ -7,7 +7,7 @@ from threading import Barrier
 import pytest
 
 from hpo.pipeline.run import (
-    check_existing_run, fingerprint, shs_generation_request, typed_parameters, validate_config_for_dataset,
+    ALPHABETS, check_existing_run, control_msa, fingerprint, shs_generation_request, typed_parameters, validate_config_for_dataset,
     write_json,
 )
 
@@ -151,3 +151,53 @@ def test_write_json_handles_simultaneous_writers(tmp_path, monkeypatch):
 
     assert json.loads(target.read_text()) == metadata
     assert list(tmp_path.iterdir()) == [target]  # no temporary files left
+
+
+# ---- Controls ---------------------------------------------------------------
+
+def test_decoy_contacts_mirror_the_generators_contacts_along_the_sequence():
+    row = dict(id='x', type='rna', sequence='ACGUA', pairs=[[0, 3], [1, 2]],
+               interactions=[[0, 3, 0.5], [1, 2, 1.0]], mutation_rates=[0.1, 0.2, 0.3, 0.4, 0.5])
+    decoy = shs_generation_request(row, 0, {'rna': {'N': 8}}, 1, 2, 'decoy_contacts')
+    # (i, j) -> (4-j, 4-i): same number and separations, other positions.
+    assert decoy['pairs'] == [[1, 4], [2, 3]]
+    assert decoy['interactions'] == [[1, 4, 0.5], [2, 3, 1.0]]
+    assert decoy['mutation_rates'] == [0.5, 0.4, 0.3, 0.2, 0.1]
+    # The row itself (the scoring target) and every other request stay as they are.
+    assert row['pairs'] == [[0, 3], [1, 2]]
+    for control in (None, 'shuffled_columns', 'random_msa'):
+        assert shs_generation_request(row, 0, {'rna': {'N': 8}}, 1, 2, control) == dict(
+            decoy, pairs=row['pairs'], interactions=row['interactions'], mutation_rates=row['mutation_rates'])
+
+
+A3M = '>query\nACDEFGHIKL\n>sample_0\nAcdC-EFGHIKLmn\n>sample_1\nLKIHGFEDCA\n>sample_2\nAAAAACCCCC'
+
+
+def aligned(row):
+    return ''.join(c for c in row if not c.islower())
+
+
+def test_shuffled_columns_keep_query_depth_and_each_rows_residues():
+    shuffled = control_msa(A3M, 'shuffled_columns', 3, ALPHABETS['protein'])
+    before, after = A3M.split('\n'), shuffled.split('\n')
+    assert after[:2] == before[:2] and after[::2] == before[::2] and len(after) == len(before)
+    # One permutation for all rows: recover it from the row whose residues all differ.
+    order = ['LKIHGFEDCA'.index(c) for c in after[5]]
+    assert sorted(order) == list(range(10)) and order != list(range(10))
+    for old, new in zip(before[3::2], after[3::2]):
+        assert sorted(new) == sorted(old)
+        assert aligned(new) == ''.join(aligned(old)[position] for position in order)
+    # The insertion before a column moves with it; the one after the last column stays at the end.
+    assert 'cdC' in after[3] and after[3].endswith('mn')
+    assert control_msa(A3M, 'shuffled_columns', 3, ALPHABETS['protein']) == shuffled
+    assert control_msa(A3M, 'shuffled_columns', 4, ALPHABETS['protein']) != shuffled
+
+
+def test_random_msa_keeps_query_and_depth_and_draws_ungapped_rows_from_the_alphabet():
+    random_msa = control_msa(A3M, 'random_msa', 3, ALPHABETS['rna'])
+    before, after = A3M.split('\n'), random_msa.split('\n')
+    assert after[:2] == before[:2] and after[::2] == before[::2] and len(after) == len(before)
+    for row in after[3::2]:
+        assert len(row) == 10 and set(row) <= set('ACGU')
+    assert len(set(after[3::2])) == 3
+    assert control_msa(A3M, 'random_msa', 3, ALPHABETS['rna']) == random_msa

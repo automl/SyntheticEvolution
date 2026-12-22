@@ -6,6 +6,10 @@ Runs locally on an export (`results/`). Writes `<out>/config.yaml` and
 - `c<id>_hpo`: each of the top n configs with the HPO seeds (reproduction),
 - `c<id>_s<seed>`: each of the top n configs with k new seed pairs,
 - `nomsa_s<seed>`: baseline `N: 1` (only the query: AF3 without MSA), same seeds.
+- `c<id>_<shuffled|decoy|random>_s<seed>`: negative controls of the best config
+  with the same seeds and the same depth N (hpo.pipeline.run.CONTROLS). Each
+  must score clearly worse than the config, or the config's score does not
+  come from the MSA's content.
 """
 import argparse
 import csv
@@ -17,7 +21,7 @@ from pathlib import Path, PurePosixPath
 
 import yaml
 
-from hpo.pipeline.run import create_dataset
+from hpo.pipeline.run import CONTROLS, create_dataset
 
 # HPO settings a standalone run does not use. The search spaces sit in
 # generators.<type>.search and are removed separately.
@@ -67,7 +71,7 @@ def write_rows(rows: list[dict], path: Path) -> None:
 
 
 def make_checks(results: Path, out: Path, heldout: Path = None, top_n: int = 3,
-                seeds: int = 5, input_path: str = None) -> dict:
+                seeds: int = 5, input_path: str = None, run_name: str = None) -> dict:
     metadata = json.loads((results / 'run_metadata.json').read_text())
     hpo = metadata['config']
     if (out / 'config.yaml').exists():
@@ -84,6 +88,11 @@ def make_checks(results: Path, out: Path, heldout: Path = None, top_n: int = 3,
                         shs_seed=seed, af3_seed=seed, parameters=dict(parameters)) for seed in new_seeds]
     trials += [dict(name=f'nomsa_s{seed}', check='baseline', shs_seed=seed, af3_seed=seed,
                     parameters={'N': 1}) for seed in new_seeds]
+    # Controls of the best config only: each costs one trial per seed.
+    best_id, _, best_parameters = configs[0]
+    trials += [dict(name=f"c{best_id}_{control.split('_')[0]}_s{seed}", check='control',
+                    control=control, base=best_id, shs_seed=seed, af3_seed=seed,
+                    parameters=dict(best_parameters)) for control in CONTROLS for seed in new_seeds]
 
     # Training rows exactly as the HPO run used them; held-out RNAs next to them.
     dataset = out / 'dataset'
@@ -96,7 +105,7 @@ def make_checks(results: Path, out: Path, heldout: Path = None, top_n: int = 3,
         raise ValueError('The written training rows differ from the HPO dataset')
 
     config = dict(
-        run_name=f"{hpo['run_name']}-checks",
+        run_name=run_name or f"{hpo['run_name']}-checks",
         # The config runs on Helix: by default the dataset lies in checks/ next to the HPO dataset.
         input=input_path or str(PurePosixPath(hpo['input']).parent / 'checks' / 'dataset'),
         controller={k: v for k, v in hpo['controller'].items() if k != 'count'},
@@ -131,9 +140,12 @@ def main():
     parser.add_argument('--out', type=Path, help='Check directory; default: checks/ next to results/')
     parser.add_argument('--input', help="Dataset path written into the config (Helix); "
                                          "default: checks/dataset next to the HPO input")
+    parser.add_argument('--run-name', help='Run name of the check run; default: <HPO run name>-checks. '
+                                           'A check run that exists on Helix cannot be resumed after a '
+                                           'code change and needs a new name.')
     args = parser.parse_args()
     make_checks(args.results.resolve(), (args.out or args.results.resolve().parent / 'checks'),
-                args.heldout, args.top_n, args.seeds, args.input)
+                args.heldout, args.top_n, args.seeds, args.input, args.run_name)
 
 
 if __name__ == '__main__':

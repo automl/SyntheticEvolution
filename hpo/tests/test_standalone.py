@@ -45,12 +45,13 @@ def test_standalone_passes_prepared_dataset_and_prints_loss(tmp_path, monkeypatc
     assert capsys.readouterr().out.strip() == 'standalone_trial 0.25'
 
 
-def run_trials(tmp_path, monkeypatch, run):
+def run_trials(tmp_path, monkeypatch, run, trials=3, extra=()):
     config = {'fixed': {'N': 20}, 'shs_seed': 42, 'af3_seed': 42, 'trials': [
         {'name': 'best', 'base': 7, 'parameters': {'N': 8}},
         {'name': 'best_s1', 'shs_seed': 1, 'af3_seed': 2, 'parameters': {'N': 8}},
         {'name': 'nomsa', 'af3_seed': 3, 'parameters': {'N': 1}},
-    ]}
+    ][:trials]}
+    config['trials'] += extra
     rows = [dict(id='rna', sequence='ACGU', pairs=[])]
     monkeypatch.setattr(sys, 'argv', ['standalone', '--config', 'input.yaml'])
     monkeypatch.setattr(entry, 'load_config', Mock(return_value=config))
@@ -72,6 +73,13 @@ def test_each_trial_runs_in_its_directory_with_its_parameters_and_seeds(tmp_path
         (42, 3, tmp_path / 'trials' / 'nomsa', {'N': 1}, {'keep_logs_in_trial': False}),
     ]
     assert capsys.readouterr().out.split('\n')[:3] == ['best 0.1', 'best_s1 0.2', 'nomsa 0.3']
+
+
+def test_a_trials_control_reaches_the_pipeline_and_other_trials_have_none(tmp_path, monkeypatch):
+    run = Mock(side_effect=[0.1, 0.9])
+    run_trials(tmp_path, monkeypatch, run, trials=1,
+               extra=[{'name': 'best_random', 'control': 'random_msa', 'parameters': {'N': 8}}])
+    assert [c.args[0].get('control') for c in run.call_args_list] == [None, 'random_msa']
 
 
 def test_a_failed_trial_does_not_stop_the_others(tmp_path, monkeypatch):

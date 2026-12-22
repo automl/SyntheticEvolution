@@ -56,7 +56,7 @@ setting is commented there.
 - **`trials`** (standalone only, optional): named trials that run one after
   another in one job with one AF3 worker, each with `parameters` over the
   `fixed` values of the optimized generator and optionally its own `shs_seed` /
-  `af3_seed`. Other keys are kept for analysis. Not part of the fingerprint:
+  `af3_seed`, and optionally a `control` (see Check runs). Other keys are kept for analysis. Not part of the fingerprint:
   trials can be added and the run resubmitted. A failed trial does not stop the
   others.
 - **`extraction`:** `dssr` and `dssr_timeout_seconds` for RNA chains, and
@@ -102,7 +102,24 @@ config with `trials`) and `checks/dataset/` next to `results/`:
 - `c<id>_hpo`: each of the top `--top-n` configs (default 3) with the HPO seeds;
   reproduces the HPO loss with the same GPU type, AF3 module and buckets,
 - `c<id>_s<seed>`: the same configs with `--seeds` new seed pairs (default 5),
-- `nomsa_s<seed>`: baseline `N: 1` (only the query sequence, i.e. AF3 without MSA).
+- `nomsa_s<seed>`: baseline `N: 1` (only the query sequence, i.e. AF3 without MSA),
+- `c<id>_shuffled_s<seed>`, `c<id>_decoy_s<seed>`, `c<id>_random_s<seed>`:
+  negative controls of the best config, with its parameters (so the same depth
+  `N`) and the same new seeds. Each must score clearly worse than the config;
+  otherwise the config's score does not come from what the MSA encodes.
+
+| `control` | What the trial changes |
+| --- | --- |
+| `shuffled_columns` | The generated MSA, then one random permutation of the column positions for all rows but the query: the rows no longer line up with the query. Each row keeps its residues; an insertion moves with the column it follows. |
+| `decoy_contacts` | The generator gets the contacts mirrored along the sequence, `(i, j) → (L-1-j, L-1-i)`, with their strengths and mutation rates: same number and separations, wrong positions. Scoring uses the true pairs and reference. |
+| `random_msa` | Every row but the query is random residues (no gaps or insertions). |
+
+`control` is a key of a standalone trial and part of its signature. The
+permutation and the random rows are drawn from the trial's `shs_seed`. The
+archive's AF3 `data.json` (exported as `shs/rna_<index>/af3_input.json`) holds
+the MSA AF3 got, and the exported generator request the mirrored contacts.
+A mirrored contact map can resemble the true one (e.g. a symmetric fold); look
+at it before reading a small decoy gap as a failed control.
 
 Trial `parameters` apply to the optimized generator (`optimize`), like NePS's
 sampled values; the other generators keep their `fixed` values. The written
@@ -111,7 +128,9 @@ config keeps the generators' `python` and `fixed` and drops every `search`.
 The dataset holds the HPO training rows (`1_train.csv`, from
 `run_metadata.json`, with their `chain_id` and `type`) and the optional held-out RNAs (`2_heldout.csv`). The
 `input` written into the config is the Helix path `checks/dataset` next to the
-HPO input (`--input` overrides it). Commit the check directory to the thesis
+HPO input (`--input` overrides it). The run is named `<HPO run name>-checks`
+(`--run-name` overrides it: a check run that exists on Helix cannot be resumed
+after a code change, like every run). Commit the check directory to the thesis
 repo, pull it on Helix and submit the config with `submit_standalone_trial`.
 After the run: `export_results --config checks/config.yaml`, then
 `python -m analysis.analyze_checks checks/results` (see

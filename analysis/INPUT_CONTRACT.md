@@ -158,7 +158,9 @@ checks/results/
 - The trial list is `manifest.json`'s `trials`, not `run_metadata.json`'s
   config: trials may be added after the run started. Each entry has `name`
   and `parameters`; trials written by `make_checks` also have `check`
-  (`reproduction`, `seed` or `baseline`), `base` (the HPO config id) and the seeds.
+  (`reproduction`, `seed`, `baseline` or `control`), `base` (the HPO config id) and the seeds;
+  a control also has `control` (`shuffled_columns`, `decoy_contacts` or `random_msa`;
+  hpo/README.md, "Check runs"), also stored in its `trial_result.json`.
 - Trials listed without a `trials/<name>/` directory have failed or not run;
   failed ones have an error report.
 - A score with an `error` key is a chain whose extraction (e.g. DSSR) failed,
@@ -171,14 +173,18 @@ checks/results/
   (`<version>/checks/results` → `<version>/results`); it needs
   `run_metadata.json` and `summary/full.csv` (HPO loss per config id).
 - Groups: `c<base>` for trials with a `base`, `no MSA` for `check: baseline`,
-  otherwise the trial name. Trials with `check: reproduction` are not part of
+  otherwise the trial name. A control is its own group, `c<base> shuffled`,
+  `c<base> decoy` or `c<base> random`, without HPO loss. Trials with `check: reproduction` are not part of
   the seed statistics.
 - Output (default `analysis/` next to `results/`, recreated after asking):
   `trials.csv` (loss on all, train and held-out RNAs per trial),
   `summary.csv` (per group: HPO loss, reproduction and its difference to the
-  HPO loss, mean and SD over seeds on train and held-out RNAs),
+  HPO loss, mean and SD over seeds on train and held-out RNAs; for a control
+  `gap_to_config_train` / `gap_to_config_heldout`: the mean of its loss minus
+  its config's loss with the same seeds, which must be clearly positive),
   `stability.csv` (per group and RNA: mean pairwise F1 between the seeds'
   predicted pairs, loss mean and SD), `predictions.txt` (per RNA: target and
   every trial's prediction as dot-bracket with its loss; pairs dot-bracket
-  cannot show are counted), `seed_spread.png`, `per_rna_loss.png`
-  (per RNA: each group's seed mean and range, baseline as ring) and `stability.png`.
+  cannot show are counted), `seed_spread.png` (controls in their own color, after a line), `per_rna_loss.png`
+  (per RNA: each group's seed mean and range, baseline as ring) and `stability.png`;
+  all three show the controls as groups.
