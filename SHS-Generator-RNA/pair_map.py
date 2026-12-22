@@ -188,6 +188,16 @@ class PairMap:
     def mutation_rate(self, i: int) -> float:
         return self._pairs_mat[i][i]
 
+    def with_rates(self, rates) -> "PairMap":
+        """A copy with new per-position mutation rates; the interactions are unchanged."""
+        size = self._pairs_mat.shape[0]
+        if len(rates) != size:
+            raise ValueError(f'Need {size} mutation rates, got {len(rates)}')
+        pairs_mat = self._pairs_mat.copy()
+        np.fill_diagonal(pairs_mat, [probability(float(r), f'mutation rate {i}')
+                                     for i, r in enumerate(rates)])
+        return PairMap(pairs_mat)
+
     @cached_property
     def multiplets(self) -> dict[int, list[int]]:
         multiplets:  dict[int, list[int]] = dict()
@@ -230,6 +240,44 @@ def probability(value, name):
     if isinstance(value, bool) or not isinstance(value, Real) or not math.isfinite(value) or not 0 <= value <= 1:
         raise ValueError(f'{name} must be a finite number between 0 and 1')
     return float(value)
+
+
+def reshape_rates(pair_map: PairMap, rate_mean=None, rate_gamma=1.0, rate_paired_scale=1.0) -> PairMap:
+    """Rescale, sharpen and class-scale the per-position mutation rates of a PairMap.
+
+    The rates are the generator's profile: AF3 reads an MSA mainly through the per-column
+    profile, so these three settings are what an HPO can move once the shape of the profile
+    comes from a predictor (bachelor_thesis/references/msa_statistics_af3).
+
+    shape = r / mean(r)                   mean 1; a flat vector stays flat
+    shape = shape ** rate_gamma           > 1 sharpens (conserved columns get more conserved)
+    shape = shape * rate_paired_scale     on paired positions only
+    r     = shape * rate_mean / mean(shape), clipped into [0, 1] and re-scaled, because
+            clipping at 1 would otherwise lower the realised mean
+
+    Returns the PairMap unchanged for the neutral settings, so existing runs are unaffected.
+    """
+    if rate_mean is None and rate_gamma == 1.0 and rate_paired_scale == 1.0:
+        return pair_map
+    size = pair_map._pairs_mat.shape[0]
+    rates = np.array([pair_map.mutation_rate(i) for i in range(size)], float)
+    mean = float(rates.mean())
+    shape = np.ones(size) if mean <= 0 else rates / mean
+    if rate_gamma != 1.0:
+        shape = shape ** rate_gamma
+    if rate_paired_scale != 1.0:
+        paired = np.array([pair_map.is_paired(i) for i in range(size)])
+        shape = np.where(paired, shape * rate_paired_scale, shape)
+    target = mean if rate_mean is None else float(rate_mean)
+    if target <= 0 or float(shape.mean()) <= 0:
+        return pair_map.with_rates(np.full(size, max(target, 0.0)))
+    new = np.clip(shape * (target / float(shape.mean())), 0.0, 1.0)
+    for _ in range(50):
+        current = float(new.mean())
+        if current <= 0 or abs(current - target) <= 1e-6 * max(target, 1e-6):
+            break
+        new = np.clip(new * (target / current), 0.0, 1.0)
+    return pair_map.with_rates(new)
 
 
 def validate_sequence(sequence):

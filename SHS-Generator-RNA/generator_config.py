@@ -5,10 +5,11 @@ of per-position mutation rates; paired/unpaired rates are used when building it.
 This module performs no file I/O and does not depend on argparse or the pipeline.
 """
 from dataclasses import dataclass, fields
-from numbers import Integral
+from numbers import Integral, Real
+from typing import Optional
 # Re-export existing helpers for compatibility with older callers.
 from pair_map import (
-    build_pair_map, probability, validate_sequence,
+    build_pair_map, probability, reshape_rates, validate_sequence,
     DEFAULT_MUTATION_RATE_PAIRED, DEFAULT_MUTATION_RATE_UNPAIRED,
 )
 
@@ -55,6 +56,24 @@ class MutationParameters:
     pair_wc_prob: float = 1.0
     pair_wobble_prob: float = 0.25
 
+    # Profile settings. AF3 reads an MSA mainly through the per-column profile, so these
+    # reshape the per-position rates (see pair_map.reshape_rates) instead of adding more
+    # mutation machinery. rate_mean None keeps the mean of the supplied rates; the two
+    # others are neutral at 1.0, so old configs are unaffected.
+    rate_mean: Optional[float] = None
+    rate_gamma: float = 1.0
+    rate_paired_scale: float = 1.0
+    # Substitution spectrum: relative weight of the transition (A<->G, C<->U) against each
+    # of the two transversions. Natural RNA MSAs have a transition share of 0.52
+    # (kappa 2.2), every synthetic arm measured so far 0.34 (kappa 1.0, uniform).
+    kappa: float = 1.0
+    # End truncation. Natural MSAs are 13.8 % gap cells with 99 % of them at the ends,
+    # while the loop deletions make the opposite shape; the gap share per column is part
+    # of the profile channel. Length is geometric with mean trunc_len_mean * L, at most L/2.
+    trunc5_prob: float = 0.0
+    trunc3_prob: float = 0.0
+    trunc_len_mean: float = 0.0
+
     def pair_mutation_probabilities(self):
         """Partner base -> probability of each replacement base.
 
@@ -76,8 +95,15 @@ class MutationParameters:
             raise ValueError('N must be an integer >= 1')
         if self.pair_mutation_approach not in APPROACHES:
             raise ValueError(f'Unknown pair_mutation_approach: {self.pair_mutation_approach}')
+        if self.rate_mean is not None:
+            probability(self.rate_mean, 'rate_mean')
+        for name in ('rate_gamma', 'rate_paired_scale', 'kappa'):
+            value = getattr(self, name)
+            if isinstance(value, bool) or not isinstance(value, Real) or not 0 < value <= 20:
+                raise ValueError(f'{name} must be a number in (0, 20]')
         for field in fields(self):
-            if field.name not in ('N', 'pair_mutation_approach'):
+            if field.name not in ('N', 'pair_mutation_approach', 'rate_mean',
+                                  'rate_gamma', 'rate_paired_scale', 'kappa'):
                 probability(getattr(self, field.name), field.name)
 
 

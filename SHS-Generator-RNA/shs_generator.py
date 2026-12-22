@@ -22,7 +22,7 @@ if str(ROOT_DIR) not in sys.path:
 
 from pair_map import PairMap
 from generator_config import (
-    MutationParameters, APPROACHES, build_pair_map, split_parameters,
+    MutationParameters, APPROACHES, build_pair_map, reshape_rates, split_parameters,
     validate_seed, validate_sequence,
 )
 
@@ -43,6 +43,9 @@ PAIR_MUTATIONS: Dict[str, List[str]] = {
 }
 
 WC_PAIRS: List[str] = ['AU', 'UA', 'GC', 'CG']
+
+# Purine <-> purine and pyrimidine <-> pyrimidine; the other two substitutions are transversions.
+TRANSITION = {'A': 'G', 'G': 'A', 'C': 'U', 'U': 'C'}
 
 class MsaGenerator:
     """Generate MSAs with an instance-local random stream and no file I/O.
@@ -129,8 +132,19 @@ class MsaGenerator:
         return self._paired_deletions[pair][0 if i == pair[0] else 1]
 
     def mutate_random(self, nt: str, prob: float):
+        """Substitute with probability prob; kappa weights the transition over each transversion.
+
+        kappa 1 is the uniform choice every synthetic arm measured so far has made
+        (transition share 0.34); natural RNA MSAs sit at 0.52, i.e. kappa about 2.2.
+        """
         if self.rng.random() < prob:
-            return self.rng.choice([c for c in 'AUGC' if c != nt])
+            options = [c for c in 'AUGC' if c != nt]
+            if self.parameters.kappa == 1.0:
+                return self.rng.choice(options)
+            transition = TRANSITION.get(nt)
+            return self.rng.choices(
+                options, [self.parameters.kappa if c == transition else 1.0 for c in options]
+            )[0]
         return nt
     
     def mutate_unpaired(self, nt: str, loop_long_del_len: int, mutation_rate: float) -> tuple[str, int]:
@@ -242,7 +256,32 @@ class MsaGenerator:
 
             new_seq[i] = new_nt
             insertions.append(new_insertion)
-        return ''.join(np.ravel(list(zip(insertions, new_seq)))) + self.loop_insertion()
+        truncated_3 = self.truncate_ends(new_seq, insertions)
+        tail = '' if truncated_3 else self.loop_insertion()
+        return ''.join(np.ravel(list(zip(insertions, new_seq)))) + tail
+
+    def truncate_ends(self, new_seq, insertions) -> bool:
+        """Gap whole columns at the 5' and 3' end of one row; report whether the 3' end was cut.
+
+        Natural RNA MSAs are 13.8 % gap cells with 99 % of them at the ends, because homologs
+        are found partially; the loop deletions make the opposite shape. The gap share per
+        column is part of AF3's profile channel, which is the part it is measurably paid for.
+        Both probabilities are 0 by default, and then no random number is drawn.
+        """
+        size = len(new_seq)
+        limit = max(size // 2, 1)
+        mean = max(self.parameters.trunc_len_mean * size, 1.0)
+        truncated_3 = False
+        for probability_, at_five in ((self.parameters.trunc5_prob, True),
+                                      (self.parameters.trunc3_prob, False)):
+            if probability_ <= 0 or self.rng.random() >= probability_:
+                continue
+            length = min(limit, 1 + int(self.rng.expovariate(1.0 / mean)))
+            for i in (range(length) if at_five else range(size - length, size)):
+                new_seq[i] = '-'
+                insertions[i] = ''
+            truncated_3 = truncated_3 or not at_five
+        return truncated_3
 
 
 # Input/output helpers: used by main(), never by MsaGenerator.
@@ -342,6 +381,8 @@ def load_request(path):
     parameters, paired, unpaired = split_parameters(request['parameters'])
     structure = request.get('interactions', pairs)
     pair_map = build_pair_map(sequence, structure, paired, unpaired, request.get('mutation_rates'))
+    pair_map = reshape_rates(pair_map, parameters.rate_mean, parameters.rate_gamma,
+                             parameters.rate_paired_scale)
     return request, sequence, pair_map, parameters
 
 
@@ -367,6 +408,12 @@ def prepare_structure(sequence, options, paired, unpaired):
         raise ValueError('Provide --structure, --interactions or --structure_predictor')
     rates = parse_json(options['mutation_rates']) if 'mutation_rates' in options else None
     return build_pair_map(sequence, raw, paired, unpaired, rates)
+
+
+def reshaped(pair_map, parameters):
+    """Apply the profile settings to a PairMap's per-position rates."""
+    return reshape_rates(pair_map, parameters.rate_mean, parameters.rate_gamma,
+                         parameters.rate_paired_scale)
 
 
 def legacy_output_name(options, parameters, sequence, paired, unpaired):
@@ -405,13 +452,16 @@ def prepare_af3_json(args):
     options = vars(args)
     if 'request_json' in options:
         request, sequence, pair_map, parameters = load_request(options['request_json'])
+        msa = MsaGenerator(parameters, seed=request['shs_seed']).generate(sequence, pair_map)
         resolved_path = Path(options['request_json']).with_name('shs_effective_parameters.json')
         resolved_path.write_text(json.dumps({
             'parameters': {field.name: getattr(parameters, field.name) for field in fields(parameters)},
             'pair_mutation_probabilities': parameters.pair_mutation_probabilities(),
             'mutation_rates': [pair_map.mutation_rate(i) for i in range(len(sequence))],
+            # AF3 deduplicates rows on the sequence without insertions, so this is the depth
+            # it really sees; the generator does not resample collisions.
+            'unique_rows': len({''.join(c for c in row if not c.islower()) for row in msa}),
         }, indent=2, allow_nan=False))
-        msa = MsaGenerator(parameters, seed=request['shs_seed']).generate(sequence, pair_map)
         show_generation(msa, pair_map, options)
         return json_generator.build_input_json(sequence, msa, name=request['task_name'],
                                               model_seeds=[request['af3_seed']])
@@ -440,7 +490,7 @@ def prepare_af3_json(args):
         if 'rna' not in chain:
             continue
         sequence = validate_sequence(chain['rna']['sequence'])
-        pair_map = prepare_structure(sequence, options, paired, unpaired)
+        pair_map = reshaped(prepare_structure(sequence, options, paired, unpaired), parameters)
         msas[i] = generator.generate(sequence, pair_map)
         show_generation(msas[i], pair_map, options)
     if not msas:

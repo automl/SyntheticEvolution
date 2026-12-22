@@ -135,3 +135,22 @@ def test_reference_is_relative_to_the_repo_root_kept_as_written_and_must_exist(t
     assert dataset(tmp_path, pairs=[], reference='hpo/README.md')[0]['reference'] == 'hpo/README.md'
     with pytest.raises(ValueError, match='does not exist'):
         dataset(tmp_path, pairs=[], reference='missing/reference.cif')
+
+
+# ---- Pair weights -----------------------------------------------------------
+
+def test_pair_weights_are_kept_in_pair_order(tmp_path):
+    rows = dataset(tmp_path, pairs=[[0, 3], [1, 2]], pair_weights=[[1, 2, 4.0], [3, 0, 1.0]])
+    assert rows[0]['pair_weights'] == [[0, 3, 1.0], [1, 2, 4.0]]
+
+
+@pytest.mark.parametrize('weights', [
+    [[0, 3, 1.0]],                      # one target pair has no weight
+    [[0, 3, 1.0], [1, 2, 0.0]],         # weight must be positive
+    [[0, 3, 1.0], [1, 2, 'x']],         # weight must be a number
+    [[0, 3, 1.0], [0, 1, 2.0]],         # not a target pair
+    [[0, 3], [1, 2]],                   # not [i, j, weight]
+])
+def test_invalid_pair_weights_are_rejected(tmp_path, weights):
+    with pytest.raises(ValueError):
+        dataset(tmp_path, pairs=[[0, 3], [1, 2]], pair_weights=weights)

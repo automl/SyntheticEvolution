@@ -5,8 +5,48 @@ import numpy as np
 import pytest
 
 from hpo.pipeline.scoring import (
-    USALIGN, aggregate, score_lddt, score_pairs, score_row, score_soft_pairs, score_tm, score_wl,
+    USALIGN, aggregate, score_lddt, score_pairs, score_row, score_soft_pairs, score_tm,
+    score_weighted_pairs, score_wl,
 )
+
+
+# ---- weighted F1 ------------------------------------------------------------
+
+def test_weighted_f1_equals_f1_when_every_weight_is_equal():
+    target, predicted = [(0, 14), (1, 13), (7, 12)], [(0, 14), (1, 13), (2, 12)]
+    weighted = score_weighted_pairs([[i, j, 3.0] for i, j in target], predicted)
+    assert weighted['loss'] == pytest.approx(score_pairs(target, predicted)['loss'])
+
+
+def test_weighted_f1_punishes_a_missed_heavy_pair_more():
+    target = [(0, 14), (1, 13), (7, 12)]
+    weights = {(0, 14): 1.0, (1, 13): 1.0, (7, 12): 4.0}
+    heavy_missed = score_weighted_pairs(
+        [[i, j, weights[(i, j)]] for i, j in target], [(0, 14), (1, 13)])
+    light_missed = score_weighted_pairs(
+        [[i, j, weights[(i, j)]] for i, j in target], [(0, 14), (7, 12)])
+    assert heavy_missed['loss'] > light_missed['loss']
+
+
+@pytest.mark.parametrize('target,predicted,loss', [
+    ([], [], 0),
+    ([[0, 1, 2.0]], [], 1),
+    ([], [(0, 1)], 1),
+])
+def test_weighted_f1_edge_cases(target, predicted, loss):
+    assert score_weighted_pairs(target, predicted)['loss'] == pytest.approx(loss)
+
+
+def test_weighted_f1_rejects_a_nonpositive_weight():
+    with pytest.raises(ValueError):
+        score_weighted_pairs([[0, 1, 0.0]], [(0, 1)])
+
+
+def test_score_row_uses_the_rows_pair_weights():
+    row = {'pairs': [[0, 14], [1, 13]], 'pair_weights': [[0, 14, 1.0], [1, 13, 4.0]],
+           'sequence': 'A' * 15}
+    assert score_row(row, [(0, 14)], objective='f1_weighted')['loss'] == pytest.approx(
+        1 - 2 * 0.4 / (2 * 0.4 + 0 + 1.6))
 
 
 # ---- F1 ---------------------------------------------------------------------

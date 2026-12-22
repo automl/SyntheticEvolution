@@ -28,7 +28,7 @@ from hpo.pipeline.extraction import THREE_TO_ONE
 from hpo.pipeline.run import ROOT, repo_path
 
 
-SCORING_OBJECTIVES = ("f1", "f1_soft", "wl", "tm", "lddt")
+SCORING_OBJECTIVES = ("f1", "f1_soft", "f1_weighted", "wl", "tm", "lddt")
 # Linux build of evaluation/USalign/USalign.cpp (the binary committed there is
 # for macOS); /USalign/ is gitignored. See hpo/README.md, "Scoring".
 USALIGN = ROOT / "USalign" / "USalign"
@@ -85,6 +85,38 @@ def score_soft_pairs(target, predicted, cutoff=SOFT_F1_CUTOFF):
         credit = float(earned[rows, cols].sum())
     f1 = 2 * credit / (len(target) + len(predicted)) if target or predicted else 1.0
     return dict(credit=credit, f1=f1, loss=1.0 - f1)
+
+
+def score_weighted_pairs(weighted_target, predicted):
+    """F1 in which every target pair carries its own weight.
+
+    ``weighted_target`` is the row's ``pair_weights``: ``[[i, j, weight], ...]`` with one
+    positive weight per target pair. The weights are normalised to mean 1 per RNA, so a
+    false pair (weight 1) costs what an average target pair costs and the loss stays in
+    [0, 1]; with uniform weights this is exactly ``score_pairs``.
+
+    The point is that pairs do not contribute equally to the 3D fold: per RNA, the change
+    in TM-score tracks the recall of non-canonical tertiary pairs (rho +0.56 to +0.62) and
+    hardly that of stem pairs (+0.11); see bachelor_thesis experiments/rand_long/v2/
+    eval_3d_pairtypes. Weighting them equally is what makes a 2D score blind to 3D quality.
+    """
+    target = {}
+    for i, j, weight in weighted_target:
+        i, j = (int(i), int(j)) if int(i) < int(j) else (int(j), int(i))
+        if not math.isfinite(weight) or weight <= 0:
+            raise ValueError(f"Pair weight for {(i, j)} must be finite and positive")
+        target[(i, j)] = float(weight)
+    predicted = {(min(a, b), max(a, b)) for a, b in predicted}
+    if not target:
+        f1 = 1.0 if not predicted else 0.0
+        return dict(tp=0.0, fp=float(len(predicted)), fn=0.0, f1=f1, loss=1.0 - f1)
+
+    scale = len(target) / sum(target.values())
+    tp = sum(weight for pair, weight in target.items() if pair in predicted) * scale
+    fn = sum(weight for pair, weight in target.items() if pair not in predicted) * scale
+    fp = float(len(predicted - target.keys()))
+    f1 = 2 * tp / (2 * tp + fp + fn)
+    return dict(tp=tp, fp=fp, fn=fn, f1=f1, loss=1.0 - f1)
 
 
 def _pairs_to_graph_matrix(pairs: Iterable[tuple[int, int]], length: int):
@@ -256,7 +288,8 @@ def score_row(row, predicted, *, objective="f1", wl_iterations=DEFAULT_WL_ITERAT
     """Score one dataset row using the selected objective.
 
     ``objective='f1'`` preserves the existing behavior, ``objective='f1_soft'``
-    gives partial credit to slipped pairs, ``objective='wl'`` uses the
+    gives partial credit to slipped pairs, ``objective='f1_weighted'`` weights every
+    target pair by the row's ``pair_weights``, ``objective='wl'`` uses the
     reference GraKeL Weisfeiler-Lehman graph kernel, and ``objective='tm'`` and
     ``objective='lddt'`` compare the predicted ``model`` file with the row's
     reference structure.
@@ -272,6 +305,9 @@ def score_row(row, predicted, *, objective="f1", wl_iterations=DEFAULT_WL_ITERAT
 
     if objective == "f1_soft":
         return score_soft_pairs(map(tuple, row["pairs"]), predicted)
+
+    if objective == "f1_weighted":
+        return score_weighted_pairs(row["pair_weights"], predicted)
 
     if objective == "wl":
         return score_wl(

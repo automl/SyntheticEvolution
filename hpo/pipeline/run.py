@@ -163,8 +163,9 @@ def load_config(path, *, mode, submitting_controller=False):
     storage_settings(config)
 
     scoring_objective = config.get('scoring_objective', 'f1')
-    if scoring_objective not in {'f1', 'f1_soft', 'wl', 'tm', 'lddt'}:
-        raise ValueError("scoring_objective must be 'f1', 'f1_soft', 'wl', 'tm' or 'lddt'")
+    if scoring_objective not in {'f1', 'f1_soft', 'f1_weighted', 'wl', 'tm', 'lddt'}:
+        raise ValueError("scoring_objective must be 'f1', 'f1_soft', 'f1_weighted', "
+                         "'wl', 'tm' or 'lddt'")
 
     if 'wl_iterations' in config:
         require_positive(config, 'wl_iterations', integer=True)
@@ -537,6 +538,27 @@ def create_dataset(path) -> Dataset:
         else:
             raise ValueError(f'Provide pairs or interactions for {name}; use [] for no pairs')
         item['pairs'] = pairs
+        weights_text = (row.get('pair_weights') or '').strip()
+        if weights_text:
+            raw_weights = json.loads(weights_text)
+            if not isinstance(raw_weights, list) or any(
+                    not isinstance(entry, list) or len(entry) != 3 for entry in raw_weights):
+                raise ValueError('pair_weights must be a JSON list of [i, j, weight]')
+            weights = {}
+            for first, second, weight in raw_weights:
+                pair = (int(first), int(second)) if first < second else (int(second), int(first))
+                if pair not in set(pairs):
+                    raise ValueError(f'{name}: pair_weights entry {pair} is not a target pair')
+                if isinstance(weight, bool) or not isinstance(weight, (int, float)) \
+                        or not math.isfinite(weight) or weight <= 0:
+                    raise ValueError(f'{name}: weight of pair {pair} must be finite and positive')
+                weights[pair] = float(weight)
+            if len(weights) != len(pairs):
+                missing = sorted(set(pairs) - weights.keys())
+                raise ValueError(f'{name}: pair_weights is missing {len(missing)} target '
+                                 f'pairs, e.g. {missing[:3]}')
+            item['pair_weights'] = [[first, second, weights[(first, second)]]
+                                    for first, second in sorted(weights)]
         rates_text = (row.get('mutation_rates') or '').strip()
         if rates_text:
             rates = json.loads(rates_text)
@@ -565,6 +587,11 @@ def validate_config_for_dataset(config, rows: Dataset) -> None:
         if missing:
             raise ValueError(f'scoring_objective {objective} needs a reference for every entry; '
                              'missing for ' + ', '.join(missing))
+    if objective == 'f1_weighted':
+        missing = [row['id'] for row in rows if 'pair_weights' not in row and row['pairs']]
+        if missing:
+            raise ValueError('scoring_objective f1_weighted needs pair_weights for every entry '
+                             'with pairs; missing for ' + ', '.join(missing))
     for chain_type in sorted({row['type'] for row in rows}):
         generator = config['generators'].get(chain_type)
         if generator is None:

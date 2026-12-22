@@ -74,7 +74,8 @@ setting is commented there.
 - **`storage`:** `scratch` (default `/dev/shm`), `keep_artifacts`
   (`all`, the default, or `trajectory`) and `keep_top_k` (default 5).
 - **`scoring_objective`:** `f1` (default), `f1_soft` (F1 with partial credit
-  for pairs slipped by 1–3 nucleotides: 0.75 / 0.5 / 0.25), `wl`
+  for pairs slipped by 1–3 nucleotides: 0.75 / 0.5 / 0.25), `f1_weighted` (F1 with one
+  weight per target pair, from the dataset's `pair_weights`; see Scoring), `wl`
   (Weisfeiler-Lehman graph kernel, `wl_iterations`), `tm` (1 − TM-score of
   the AF3 model against the entry's `reference` structure; see Scoring) or
   `lddt` (1 − lDDT-Cα against the `reference`; see Scoring).
@@ -122,7 +123,9 @@ Columns: `id` (unique), `sequence` (A, C, G, U) and at least one of
   the generator. Without `pairs`, the pairs with a positive strength are the
   scoring targets.
 
-Optional `mutation_rates`: one rate per position. Optional `reference` (required
+Optional `mutation_rates`: one rate per position. Optional `pair_weights` (required by
+`scoring_objective: f1_weighted`): `[[i, j, weight], ...]` with one positive weight for
+every target pair, e.g. `"[[0,14,1.0],[1,13,4.0]]"`. Optional `reference` (required
 by `scoring_objective: tm` and `lddt`): the reference structure (mmCIF or PDB) of the entry,
 relative to the repository root like the config paths; the fingerprint covers
 its content. Examples:
@@ -137,6 +140,14 @@ F1 loss: `1 - 2TP / (2TP + FP + FN)`; both empty gives 0, exactly one empty
 gives 1. Every RNA has equal weight. If extraction fails on one chain (e.g.
 DSSR crashes on a tangled AF3 model), that chain is scored with loss 1.0 and
 an `error` and the trial continues. Generator and AF3 failures fail the trial.
+
+Weighted F1 (`f1_weighted`): the same counts, but every target pair carries its weight
+from `pair_weights`. The weights are normalised to mean 1 per RNA, so a false pair costs
+what an average target pair costs and the loss stays in [0, 1]; uniform weights give
+exactly `f1`. It exists because pairs do not contribute equally to the 3D fold: per RNA the
+change in TM-score tracks the recall of non-canonical tertiary pairs (rho +0.56 to +0.62)
+and hardly that of stem pairs (+0.11), so an unweighted 2D score is nearly blind to 3D
+quality (`../bachelor_thesis/experiments/rand_long/v2/eval_3d_pairtypes`).
 
 TM-score (`tm`): USalign compares the AF3 model with the `reference` file
 (`-TMscore 5`, normalized by the reference length; the first chain of each file
