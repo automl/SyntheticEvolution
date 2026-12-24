@@ -188,3 +188,13 @@ checks/results/
   cannot show are counted), `seed_spread.png` (controls in their own color, after a line), `per_rna_loss.png`
   (per RNA: each group's seed mean and range, baseline as ring) and `stability.png`;
   all three show the controls as groups.
+- `--real-msa-models <dir>` (optional, `tm` and `lddt` objectives): a
+  directory of `<ID>.cif`, the AF3 models with the real MSA, as
+  `hpo.collect_models` writes them (e.g. `datasets/casp_20/real_msa/models`).
+  Each model is scored against its RNA's `reference` with the check run's
+  objective (needs USalign or Biopython locally). Adds `real_msa.csv` (per RNA
+  and as `mean` rows per split: no-MSA, best HPO config and real-MSA loss;
+  `gap_closed` in the `mean` rows is (no MSA - config) / (no MSA - real MSA))
+  and `real_msa.png`. The generator gets the reference's contacts, so this
+  shows how close a synthetic MSA comes to the real one when the structure is
+  known. It is not a prediction result.

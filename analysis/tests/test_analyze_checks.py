@@ -5,6 +5,7 @@ import math
 
 import pytest
 
+from analysis import analyze_checks
 from analysis.analyze_checks import analyze
 
 TRAIN = dict(id='a', sequence='ACGU', pairs=[[0, 3]])
@@ -108,3 +109,33 @@ def test_an_rna_id_with_another_sequence_than_in_the_hpo_dataset_is_an_error(exp
     write(hpo / 'run_metadata.json', dict(dataset=[dict(TRAIN, sequence='AAAA')]))
     with pytest.raises(ValueError, match='another sequence'):
         analyze(checks, hpo, tmp_path)
+
+
+def test_real_msa_models_place_the_best_config_between_no_msa_and_the_real_msa(exports, tmp_path, monkeypatch):
+    checks, hpo = exports
+    models = tmp_path / 'models'
+    monkeypatch.setattr(analyze_checks, 'score_models',
+                        lambda results, path: ('tm', dict(a=0.25, b=0.5)) if path == models else None)
+    analyze(checks, hpo, tmp_path, models)
+    with (tmp_path / 'real_msa.csv').open(newline='') as stream:
+        rows = list(csv.DictReader(stream))
+    assert [(row['rna_id'], row['split'], row['config']) for row in rows] == [
+        ('mean', 'train', 'c7'), ('a', 'train', 'c7'), ('mean', 'heldout', 'c7'), ('b', 'heldout', 'c7')]
+    train, a, heldout, b = ({key: float(value) for key, value in row.items()
+                             if key not in ('rna_id', 'split', 'config')} for row in rows)
+    # New seeds only (not c7_hpo, not the control); the failed baseline RNA counts with loss 1.0.
+    assert (a['seeds'], a['no_msa_mean'], a['config_mean'], a['config_min'], a['config_max'], a['real_msa']) == (
+        2, 1.0, 0.25, 0.0, 0.5, 0.25)
+    assert (b['no_msa_mean'], b['no_msa_min'], b['no_msa_max'], b['config_mean'], b['real_msa']) == (
+        0.75, 0.5, 1.0, 0.375, 0.5)
+    # (no MSA - config) / (no MSA - real MSA): (1 - 0.25) / (1 - 0.25) and (0.75 - 0.375) / (0.75 - 0.5).
+    assert (train['gap_closed'], heldout['gap_closed']) == (1.0, 1.5)
+    assert math.isnan(a['gap_closed']) and math.isnan(b['gap_closed'])
+    assert (tmp_path / 'real_msa.png').stat().st_size > 0
+
+
+def test_real_msa_models_need_a_structure_objective(exports, tmp_path):
+    checks, _ = exports
+    write(checks / 'run_metadata.json', dict(dataset=[TRAIN, HELDOUT], config=dict(scoring_objective='f1')))
+    with pytest.raises(ValueError, match='tm or lddt'):
+        analyze_checks.score_models(checks, tmp_path)

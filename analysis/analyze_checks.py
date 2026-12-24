@@ -20,6 +20,18 @@ losses and the training RNAs). Writes into ``analysis/`` next to ``results/``:
   dot-bracket notation, with its loss.
 - ``seed_spread.png``, ``per_rna_loss.png`` (where a config gains over the
   baseline) and ``stability.png``; all three show the controls as groups.
+
+With ``--real-msa-models`` (a directory of ``<ID>.cif``, the AF3 models with
+the real MSA, as ``hpo.collect_models`` writes them; ``tm`` and ``lddt``
+objectives only) also:
+
+- ``real_msa.csv``: per RNA, the loss without an MSA, of the best HPO config
+  and of the real-MSA model (scored against the RNA's reference like every
+  trial). The ``mean`` rows have ``gap_closed``: the share of the way from no
+  MSA to the real MSA that the best config covers. The config's generator
+  gets the reference's contacts, so this is how close a synthetic MSA comes
+  to the real one when it knows the structure, not a prediction.
+- ``real_msa.png``: the same per RNA and as means.
 """
 
 import argparse
@@ -314,7 +326,133 @@ def plot_stability(rows: list[dict], path: Path) -> None:
     plt.close(fig)
 
 
-def analyze(results: Path, hpo_results: Path, output: Path) -> list[dict]:
+def score_models(results: Path, models: Path) -> tuple[str, dict[str, float]]:
+    """The check run's objective and, with it, the loss of every RNA's model in ``models``.
+
+    Each model is scored against the RNA's reference, as the pipeline scores a trial.
+    """
+    from hpo.pipeline import scoring  # needs USalign (tm) or Biopython (lddt)
+
+    metadata = json.loads((results / "run_metadata.json").read_text())
+    objective = metadata["config"]["scoring_objective"]
+    if objective not in ("tm", "lddt"):
+        raise ValueError(f"--real-msa-models needs the tm or lddt objective, not {objective}")
+    losses = {}
+    for row in metadata["dataset"]:
+        model = models / f"{row['id']}.cif"
+        if not model.is_file():
+            raise FileNotFoundError(f"No real-MSA model for {row['id']}: {model}")
+        losses[row["id"]] = scoring.score_row(row, None, objective=objective, model=model)["loss"]
+    return objective, losses
+
+
+def real_msa_rows(trials: list[dict], split: dict[str, str], real_msa: dict[str, float]) -> list[dict]:
+    """No MSA, the best HPO config and the real MSA, per RNA and as means.
+
+    The best config is the first config of the check run (lowest HPO loss).
+    Config and baseline: mean, minimum and maximum over the new seeds. In a
+    ``mean`` row these are taken over the seeds' means of the split's RNAs,
+    and ``gap_closed`` is (no MSA - config) / (no MSA - real MSA) of the means.
+    It is empty per RNA, where a small gap makes the ratio meaningless.
+    """
+    seeds = [t for t in trials if t["check"] in ("seed", "baseline")]
+    config = next(t["group"] for t in seeds if t["check"] == "seed")
+    # losses[group][rna_id]: one loss per seed, in trial order.
+    losses = {}
+    for trial in seeds:
+        if trial["group"] in (config, "no MSA"):
+            for score in trial["result"]["scores"]:
+                losses.setdefault(trial["group"], {}).setdefault(score["id"], []).append(score["loss"])
+    if "no MSA" not in losses:
+        raise ValueError("The check run has no finished no-MSA baseline trial")
+
+    def row(rna_id, part, baseline, values, real, gap_closed=math.nan):
+        return dict(
+            rna_id=rna_id, split=part, config=config, seeds=len(values),
+            no_msa_mean=_mean(baseline), no_msa_min=min(baseline), no_msa_max=max(baseline),
+            config_mean=_mean(values), config_min=min(values), config_max=max(values),
+            real_msa=real, gap_closed=gap_closed,
+        )
+
+    rows = []
+    for part in dict.fromkeys(split.values()):
+        rna_ids = [rna_id for rna_id in split if split[rna_id] == part]
+        # Per seed, the mean over the split's RNAs.
+        baseline, values = (
+            [_mean(per_seed) for per_seed in zip(*(losses[group][rna_id] for rna_id in rna_ids))]
+            for group in ("no MSA", config)
+        )
+        real = _mean([real_msa[rna_id] for rna_id in rna_ids])
+        gap = _mean(baseline) - real
+        rows.append(row("mean", part, baseline, values, real,
+                        (_mean(baseline) - _mean(values)) / gap if gap > 0 else math.nan))
+        rows += [row(rna_id, part, losses["no MSA"][rna_id], losses[config][rna_id], real_msa[rna_id])
+                 for rna_id in rna_ids]
+    return rows
+
+
+def plot_real_msa(rows: list[dict], objective: str, path: Path) -> None:
+    """Where the best config lands between no MSA and the real MSA, per RNA.
+
+    The gray band spans from the loss without an MSA (ring) to the loss with
+    the real MSA (tick). The config's dot is its mean over the seeds, its line
+    the seeds' range. A dot beyond the tick beats the real MSA.
+    """
+    BAND = "#d5d4cf"
+    parts = list(dict.fromkeys(row["split"] for row in rows))
+    titles = dict(train="Train", heldout="Held-out")
+    counts = [sum(row["split"] == part for row in rows) for part in parts]
+    height = 1.6 + 0.3 * sum(counts) + 0.6 * len(parts)
+    fig, axes = plt.subplots(len(parts), 1, figsize=(7, height), sharex=True, squeeze=False,
+                             gridspec_kw=dict(height_ratios=[count + 0.6 for count in counts]))
+    for ax, part in zip(axes[:, 0], parts):
+        _style(ax)
+        ax.grid(axis="y", visible=False)
+        ax.grid(axis="x", color="#e5e4e0", linewidth=0.8)
+        members = [row for row in rows if row["split"] == part]
+        # The mean row first, set off from the RNAs by a little space.
+        ys = [0.0] + [y + 0.6 for y in range(1, len(members))]
+        for y, row in zip(ys, members):
+            mean_row = row["rna_id"] == "mean"
+            ax.hlines(y, min(row["no_msa_mean"], row["real_msa"]), max(row["no_msa_mean"], row["real_msa"]),
+                      color=BAND, linewidth=9 if mean_row else 6, zorder=2,
+                      label="gap between the two")
+            ax.hlines(y, row["config_min"], row["config_max"], color=SERIES, linewidth=1.5, zorder=4)
+            ax.scatter([row["no_msa_mean"]], [y], s=64 if mean_row else 40, facecolor="white", edgecolor=MUTED,
+                       linewidth=1.5, zorder=3, label="no MSA (seed mean)")
+            ax.scatter([row["real_msa"]], [y], marker="|", s=260 if mean_row else 150, color=INK, linewidth=2,
+                       zorder=5, label="real MSA (one run)")
+            ax.scatter([row["config_mean"]], [y], s=80 if mean_row else 44, color=SERIES, edgecolor="white",
+                       linewidth=1.5, zorder=6,
+                       label=f"{row['config']}, synthetic MSA (seed mean and range)")
+        ax.set_yticks(ys, [row["rna_id"] for row in members])
+        ax.get_yticklabels()[0].set_fontweight("bold")
+        ax.set_ylim(ys[-1] + 0.6, -0.7)
+        mean = members[0]
+        closed = ("no gap to close" if math.isnan(mean["gap_closed"])
+                  else f"{mean['gap_closed']:.0%} of the gap closed")
+        ax.set_title(
+            f"{titles.get(part, part)} ({len(members) - 1}): mean {mean['no_msa_mean']:.2f} → "
+            f"{mean['config_mean']:.2f}, real MSA {mean['real_msa']:.2f}, {closed}",
+            color=INK, loc="left", fontsize=10)
+    names = dict(tm="1 − TM-score", lddt="1 − lDDT-Cα")
+    axes[-1, 0].set_xlabel(f"loss ({names.get(objective, objective)} vs the reference structure; lower is better)",
+                           color=INK)
+    axes[-1, 0].set_xlim(left=-0.02)
+    handles, labels = axes[0, 0].get_legend_handles_labels()
+    unique = dict(zip(labels, handles))
+    order = [label for label in unique if not label.startswith("gap")] + ["gap between the two"]
+    # Title and legend are placed by hand, in inches from the top; tight_layout ignores both.
+    fig.text(0.02, 1 - 0.3 / height, "How far does the best config get from no MSA to the real MSA?",
+             color=INK, fontsize=12, va="center")
+    fig.legend([unique[label] for label in order], order, loc="upper left", ncol=2, frameon=False,
+               bbox_to_anchor=(0.01, 1 - 0.45 / height), fontsize=9)
+    fig.tight_layout(rect=(0, 0, 1, 1 - 1.05 / height))
+    fig.savefig(path, dpi=150)
+    plt.close(fig)
+
+
+def analyze(results: Path, hpo_results: Path, output: Path, real_msa_models: Path = None) -> list[dict]:
     trials, hpo_losses, split, sequences = load(results, hpo_results)
     if not trials:
         raise ValueError(f"No finished trials in {results}")
@@ -328,6 +466,18 @@ def analyze(results: Path, hpo_results: Path, output: Path) -> list[dict]:
     plot_seed_spread(rows, summary, output / "seed_spread.png")
     plot_per_rna(trials, split, output / "per_rna_loss.png")
     plot_stability(stability, output / "stability.png")
+    if real_msa_models is not None:
+        objective, losses = score_models(results, real_msa_models)
+        real_msa = real_msa_rows(trials, split, losses)
+        write_csv(real_msa, output / "real_msa.csv")
+        plot_real_msa(real_msa, objective, output / "real_msa.png")
+        for row in real_msa:
+            if row["rna_id"] == "mean":
+                LOGGER.info(
+                    "Real MSA, %s: no MSA %.4f | %s %.4f | real MSA %.4f | gap closed %.0f %%",
+                    row["split"], row["no_msa_mean"], row["config"], row["config_mean"], row["real_msa"],
+                    100 * row["gap_closed"],
+                )
     for row in summary:
         if not math.isnan(row["gap_to_config_train"]):
             LOGGER.info(
@@ -350,13 +500,16 @@ def main() -> None:
     parser.add_argument("--hpo-results", type=Path,
                         help="Exported HPO run that was checked (default: results/ two levels up)")
     parser.add_argument("--output", type=Path, help="Output directory (default: sibling analysis directory)")
+    parser.add_argument("--real-msa-models", type=Path,
+                        help="Directory of <ID>.cif AF3 models with the real MSA: adds real_msa.csv and real_msa.png")
     args = parser.parse_args()
     _configure_logging()
     results = args.results.expanduser().resolve()
     hpo_results = (args.hpo_results or results.parent.parent / "results").expanduser().resolve()
     output = (args.output or results.parent / "analysis").expanduser().resolve()
     prepare_output_directory(output)
-    analyze(results, hpo_results, output)
+    analyze(results, hpo_results, output,
+            args.real_msa_models.expanduser().resolve() if args.real_msa_models else None)
     LOGGER.info("Check analysis written to %s", output)
 
 
